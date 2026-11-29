@@ -984,6 +984,18 @@ def detect_target_center(rectified, distant=False):
             if fit_status == "OK":
                 break
 
+    if center is not None:
+        if not (
+            math.isfinite(float(center[0]))
+            and math.isfinite(float(center[1]))
+            and rms is not None
+            and math.isfinite(float(rms))
+        ):
+            center = None
+            rms = None
+            radii = None
+            fit_status = "non-finite target center"
+
     red_low_light_info = (
         red_low_light_info[0],
         red_low_light_info[1],

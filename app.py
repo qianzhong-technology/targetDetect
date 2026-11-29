@@ -1,6 +1,7 @@
 """MaixCam 相机循环与应用流程编排。"""
 
 import atexit
+import math
 import signal
 import time
 
@@ -526,6 +527,8 @@ def main():
         measured_target_locked = (
             center_camera is not None
             and fit_status == "OK"
+            and math.isfinite(float(center_camera[0]))
+            and math.isfinite(float(center_camera[1]))
         )
         stable_target_locked, stable_target_point = target_lock.update(
             measured_target_locked,

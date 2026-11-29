@@ -1,5 +1,6 @@
 """Stable target-lock state with confirmation and loss hysteresis."""
 
+import math
 from typing import Optional, Tuple
 
 
@@ -30,10 +31,21 @@ class TargetLockHysteresis:
         point: Optional[Tuple[float, float]]
     ) -> Tuple[bool, Optional[Tuple[float, float]]]:
         if measured_ok and point is not None:
-            measured_point = (
-                float(point[0]),
-                float(point[1])
-            )
+            try:
+                measured_point = (
+                    float(point[0]),
+                    float(point[1])
+                )
+            except (TypeError, ValueError, OverflowError):
+                measured_ok = False
+            else:
+                if not (
+                    math.isfinite(measured_point[0])
+                    and math.isfinite(measured_point[1])
+                ):
+                    measured_ok = False
+
+        if measured_ok and point is not None:
 
             if self.locked and self.lock_point is not None:
                 jump = (

@@ -1515,10 +1515,23 @@ def rectified_to_camera(center, H):
             H
         )
         if original is not None:
-            return original
+            x = float(original[0])
+            y = float(original[1])
+            if math.isfinite(x) and math.isfinite(y):
+                return x, y
+            return None
 
     # 求逆矩阵
-    H_inv = np.linalg.inv(H)
+    if H is None or not np.isfinite(H).all():
+        return None
+
+    try:
+        H_inv = np.linalg.inv(H)
+    except np.linalg.LinAlgError:
+        return None
+
+    if not np.isfinite(H_inv).all():
+        return None
 
     point = np.array(
         [[[center[0], center[1]]]],
@@ -1537,6 +1550,9 @@ def rectified_to_camera(center, H):
     y = float(
         original_point[0, 0, 1]
     )
+
+    if not math.isfinite(x) or not math.isfinite(y):
+        return None
 
     return x, y
 
