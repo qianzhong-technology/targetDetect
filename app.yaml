@@ -8,7 +8,6 @@ files:
   - common\__init__.py
   - common\config.py
   - common\console_output.py
-  - common\target_lock.py
   - control\__init__.py
   - control\serial_sender.py
   - vision\__init__.py

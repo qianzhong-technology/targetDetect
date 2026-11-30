@@ -16,14 +16,11 @@ from common.config import (
     CORNER_TRACK_SCALE,
     DISPLAY_UPDATE_INTERVAL,
     FAR_TARGET_AREA_RATIO,
-    TARGET_LOCK_CONFIRM_FRAMES,
-    TARGET_LOSS_CONFIRM_FRAMES,
     TIMING_PRINT_INTERVAL,
     UART_SEND_INTERVAL,
 )
 
 from common.console_output import print_status
-from common.target_lock import TargetLockHysteresis
 from vision.kalman import TargetKalman
 from vision.lighting import update_fill_light
 from vision.target_center import (
@@ -198,10 +195,6 @@ def main():
     frame_count = 0
     tracking_roi = (0, 0, CAMERA_WIDTH, CAMERA_HEIGHT)
     corner_tracker = TargetCornerTracker()
-    target_lock = TargetLockHysteresis(
-        lock_confirm_frames=TARGET_LOCK_CONFIRM_FRAMES,
-        loss_confirm_frames=TARGET_LOSS_CONFIRM_FRAMES
-    )
 
     print_status(
         "APP",
@@ -431,39 +424,27 @@ def main():
         target_status_color = (0, 0, 255)
         target_point = None
 
-        measured_target_locked = (
+        measured_target_valid = (
             center_camera is not None
             and fit_status == "OK"
             and math.isfinite(float(center_camera[0]))
             and math.isfinite(float(center_camera[1]))
         )
-        stable_target_locked, stable_target_point = target_lock.update(
-            measured_target_locked,
-            center_camera
-            if measured_target_locked
-            else None
-        )
         serial_target_point = (
-            stable_target_point
-            if stable_target_locked
+            center_camera
+            if measured_target_valid
             else None
         )
 
-        if stable_target_locked and stable_target_point is not None:
-            if measured_target_locked:
-                stage_start = time.monotonic()
-                kalman.update(
-                    stable_target_point,
-                    dt
-                )
-                module_times["kalman"] += time.monotonic() - stage_start
+        if measured_target_valid:
+            stage_start = time.monotonic()
+            kalman.update(
+                center_camera,
+                dt
+            )
+            module_times["kalman"] += time.monotonic() - stage_start
             target_status = "TARGET LOCKED"
             target_status_color = (0, 255, 0)
-            target_point = stable_target_point
-
-        elif measured_target_locked:
-            target_status = "TARGET ACQUIRING"
-            target_status_color = (0, 165, 255)
             target_point = center_camera
 
         elif center_camera is not None:

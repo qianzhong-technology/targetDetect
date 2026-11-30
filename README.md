@@ -31,7 +31,6 @@
   - [5.6 `vision/kalman.py`](#56-visionkalmanpy)
   - [5.7 `control/serial_sender.py`](#57-controlserial_senderpy)
   - [5.8 屏幕数据展示](#58-屏幕数据展示)
-  - [5.9 `common/target_lock.py`](#59-commontarget_lockpy)
 - [6. 坐标系统](#6-坐标系统)
 - [7. 状态机](#7-状态机)
   - [靶纸框状态](#靶纸框状态)
@@ -85,7 +84,6 @@
 | `vision/kalman.py` | 目标丢失或低置信时的短时速度预测 |
 | `control/serial_sender.py` | 串口初始化、结构化靶子数据和传输异常处理 |
 | `common/console_output.py` | 统一控制台状态日志格式 |
-| `common/target_lock.py` | 基于确认帧、丢失帧和异常跳变的目标锁定状态辅助 |
 | `app.yaml` | MaixApp 应用元数据及打包文件清单 |
 | `app.png` | MaixApp 应用图标 |
 
@@ -219,8 +217,6 @@
 | `CORNER_TRACK_MOTION_THRESHOLD_PX` | 1.0 | 超过该位移时不平滑 LK 角点，避免快速运动滞后 |
 | `CORNER_TRACK_VELOCITY_ALPHA` | 0.70 | 当前帧 LK 速度用于周期重检预测的权重 |
 | `CORNER_TRACK_PREDICTION_TOLERANCE_PX` | 2.5 | 出画边界附近 LK 偏离角点速度预测的最大允许误差 |
-| `TARGET_LOCK_CONFIRM_FRAMES` | 2 | 高置信靶心连续确认多少帧后才锁定 |
-| `TARGET_LOSS_CONFIRM_FRAMES` | 3 | 低置信或丢失连续多少帧后才解除锁定 |
 
 ### 5.3 `vision/lighting.py`
 
@@ -446,18 +442,6 @@ red_excess = red - max(green, blue)
 - `LIGHT ON/OFF`：补光灯状态。
 - `FPS`：实际主循环帧率。
 
-### 5.9 `common/target_lock.py`
-
-该模块负责在主状态机之外维持目标锁定状态：
-
-- 高置信测量连续达到 `TARGET_LOCK_CONFIRM_FRAMES` 后进入锁定。
-- 锁定后低置信或丢失连续达到 `TARGET_LOSS_CONFIRM_FRAMES` 后解除锁定。
-- 锁定坐标与新测量之间超过 40 px 时不立即接管，避免外框或圆环产生的大跳变污染输出。
-- 正常锁定中的坐标使用平滑系数接近新测量，不替代外框与靶心算法本身。
-- 尚未锁定时无测量返回，不输出可发送的稳定靶心。
-
-目标锁定状态主要保护串口状态切换，算法侧仍以外框几何、红环一致性和角点跟踪为主要可靠性来源。
-
 ## 6. 坐标系统
 
 项目有三套坐标：
@@ -617,7 +601,6 @@ red_excess = red - max(green, blue)
 - `main.py`
 - `app.py`
 - `common/config.py`
-- `common/target_lock.py`
 - `vision/lighting.py`
 - `vision/target_frame.py`
 - `vision/target_center.py`
