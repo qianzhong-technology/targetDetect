@@ -17,7 +17,6 @@
     - [靶纸检测参数](#靶纸检测)
     - [红环检测参数](#红环检测)
     - [角点跟踪参数](#角点跟踪)
-    - [原生加速后端](#原生加速后端)
   - [5.3 `vision/lighting.py`](#53-visionlightingpy)
   - [5.4 `vision/target_frame.py`](#54-visiontarget_framepy)
     - [角点排序](#角点排序)
@@ -32,10 +31,6 @@
   - [5.6 `vision/kalman.py`](#56-visionkalmanpy)
   - [5.7 `control/serial_sender.py`](#57-controlserial_senderpy)
   - [5.8 屏幕数据展示](#58-屏幕数据展示)
-  - [5.9 `control/gimbal_pid.py`](#59-controlgimbal_pidpy)
-    - [IMU 姿态反馈](#imu-姿态反馈)
-  - [5.10 `control/camera_attitude.py`](#510-controlcamera_attitudepy)
-  - [5.11 `common/target_lock.py`](#511-commontarget_lockpy)
 - [6. 坐标系统](#6-坐标系统)
 - [7. 状态机](#7-状态机)
   - [靶纸框状态](#靶纸框状态)
@@ -76,7 +71,7 @@
 
 - `common/`：公共配置与日志输出
 - `vision/`：图像处理与目标检测（补光、靶纸框、靶心、卡尔曼预测）
-- `control/`：控制与通信（串口发送、云台 PID、相机姿态）
+- `control/`：串口通信与数据发送
 
 | 文件 | 主要职责 |
 |---|---|
@@ -86,16 +81,9 @@
 | `vision/lighting.py` | 根据画面亮度控制补光灯 |
 | `vision/target_frame.py` | 靶纸框检测、角点排序、四角光流跟踪、透视变换和跟踪 ROI |
 | `vision/target_center.py` | 红色同心环提取、靶心拟合和置信度判断 |
-| `vision/native_backend.py` | C++ 动态库加载与 LK/透视/圆环拟合桥接 |
 | `vision/kalman.py` | 目标丢失或低置信时的短时速度预测 |
 | `control/serial_sender.py` | 串口初始化、结构化靶子数据和传输异常处理 |
-| `control/gimbal_pid.py` | 二轴云台闭环 PID、积分限幅、输出限幅及转动方向打印 |
-| `control/camera_attitude.py` | MaixCAM-Pro QMI8658 姿态读取、陀螺仪校准和 AHRS 欧拉角反馈 |
 | `common/console_output.py` | 统一控制台状态日志格式 |
-| `common/target_lock.py` | 基于确认帧、丢失帧和异常跳变的目标锁定状态辅助 |
-| `vision/native/targetdetect_accel.cpp` | C++/NEON 加速实现（LK、透视、圆环拟合） |
-| `vision/native/build_with_maixcdk.sh` | MaixCDK 一键编译并同步 `.so`/`dl_lib` |
-| `vision/native/maixcdk_project/` | MaixCDK 编译工程（组件化） |
 | `app.yaml` | MaixApp 应用元数据及打包文件清单 |
 | `app.png` | MaixApp 应用图标 |
 
@@ -112,7 +100,6 @@
   -> 红色靶心提取与拟合
   -> 坐标回投影到原始画面
   -> 高置信输出或短时预测
-  -> 二轴云台视觉外环和 IMU 姿态内环
   -> 屏幕叠加显示和耗时统计
 ```
 
@@ -123,7 +110,7 @@
 3. 四角跟踪用于降低每帧重新识别四角的成本。
 4. 靶心绿点表示本帧可置信测量；卡尔曼结果不替代绿点。
 5. 卡尔曼主要用于靶心短时丢失或低置信时的预测。
-6. 云台控制只使用 `TARGET LOCKED` 的高置信靶心，不使用低置信或卡尔曼预测点。
+6. 串口只发送高置信、低置信和丢失状态对应的靶心坐标，不使用原始像素拟合之外的控制反馈。
 
 ## 4. 主流程说明
 
@@ -139,7 +126,7 @@
 6. 提取红色掩膜并拟合靶心。
 7. 将校正图坐标通过逆透视矩阵投影回摄像头图像。
 8. 高置信测量直接绘制绿色靶心；低置信或丢失时绘制橙色预测点。
-9. 云台 PID 暂时停用（保留在 `control/gimbal_pid.py` 和配置中）；仅运行靶心解算、状态展示和串口坐标输出。
+9. 仅运行靶心解算、状态展示和串口坐标输出。
 10. 绘制简化状态栏并调用 `display.Display.show()`。
 11. 每秒输出一次模块耗时快照。
 
@@ -230,20 +217,6 @@
 | `CORNER_TRACK_MOTION_THRESHOLD_PX` | 1.0 | 超过该位移时不平滑 LK 角点，避免快速运动滞后 |
 | `CORNER_TRACK_VELOCITY_ALPHA` | 0.70 | 当前帧 LK 速度用于周期重检预测的权重 |
 | `CORNER_TRACK_PREDICTION_TOLERANCE_PX` | 2.5 | 出画边界附近 LK 偏离角点速度预测的最大允许误差 |
-| `TARGET_LOCK_CONFIRM_FRAMES` | 2 | 高置信靶心连续确认多少帧后才锁定 |
-| `TARGET_LOSS_CONFIRM_FRAMES` | 3 | 低置信或丢失连续多少帧后才解除锁定 |
-
-#### 原生加速后端
-
-| 参数 | 默认值 | 含义 |
-|---|---|---|
-| `TARGET_ACCEL_BACKEND` | `python` | 联调默认使用 Python；可改为 `auto/npu` 启用原生加速 |
-| `TARGET_ACCEL_LIB_PATH` | `vision/native/libtargetdetect_accel.so` | 原生动态库路径 |
-| `TARGET_ACCEL_USE_CPP_LK` | `False` | 角点 LK + RANSAC + 投影是否走 C++ |
-| `TARGET_ACCEL_USE_CPP_PERSPECTIVE` | `False` | 透视矩阵、warp 和逆投影是否走 C++ |
-| `TARGET_ACCEL_USE_CPP_RING_FIT` | `False` | 圆环拟合是否走 C++ |
-
-联调和量产回退版本默认使用 Python；`TARGET_ACCEL_BACKEND="python"` 会明确禁用原生库加载，避免未完成的 C++ 加速影响联调。确需测试原生加速时再改为 `auto` 并编译 `.so`；加载失败也会自动回退到原 Python 算法。`npu` 为流水线预留模式，当前会在无可用 NPU stage 时自动回退。
 
 ### 5.3 `vision/lighting.py`
 
@@ -313,8 +286,6 @@
 
 矩形部分可见时优先使用可见特征持续修正，可长期跟踪；只有连续失去特征时才盲推。完全离画后最多再外推 24 帧，避免永久漂移。
 
-当 `TARGET_ACCEL_USE_CPP_LK=True` 且原生库可用时，上述 LK/RANSAC/四角投影链路会由 `vision/native/targetdetect_accel.cpp` 执行，Python 仅保留状态管理与兜底。
-
 #### 透视变换
 
 `make_homography()` 根据相机四角生成校正到标准靶纸图的单应矩阵。
@@ -322,8 +293,6 @@
 `rectify_image()` 将图像变换到 `210x297`。
 
 `rectified_to_camera()` 对靶心坐标应用逆单应矩阵，投影回原始 `640x480` 摄像头坐标。
-
-当 `TARGET_ACCEL_USE_CPP_PERSPECTIVE=True` 且原生库可用时，`make_homography/rectify_image/rectified_to_camera` 由 C++ 实现执行。
 
 #### 跟踪 ROI
 
@@ -339,8 +308,6 @@
 ### 5.5 `vision/target_center.py`
 
 该模块负责靶心定位。完整流程分为快速分割、快速拟合、兜底拟合、暗红候选和远距低反差重试。
-
-当 `TARGET_ACCEL_USE_CPP_RING_FIT=True` 且原生库可用时，轮廓筛选、联合圆拟合和 RMS 计算优先走 C++，失败时自动回退到 Python 兜底流程。
 
 #### 红色掩膜提取
 
@@ -391,7 +358,7 @@ red_excess = red - max(green, blue)
 
 该设计降低 CPU 负担，但会使低分辨率轮廓边缘略微影响拟合精度。
 
-如果圆环经过远距重试后仍不足以拟合，主流程仍会利用有效靶纸四角，把标准校正图的几何中心反投影到相机图像，并标记为低置信 `FRAME CENTER`。该位置不会被当作高置信靶心用于云台控制。
+如果圆环经过远距重试后仍不足以拟合，主流程仍会利用有效靶纸四角，把标准校正图的几何中心反投影到相机图像，并标记为低置信 `FRAME CENTER`。该位置不会被当作高置信靶心用于后续控制。
 
 ### 5.6 `vision/kalman.py`
 
@@ -475,125 +442,13 @@ red_excess = red - max(green, blue)
 - `LIGHT ON/OFF`：补光灯状态。
 - `FPS`：实际主循环帧率。
 
-### 5.9 `control/gimbal_pid.py`
-
-该模块负责二轴舵机云台的闭环姿态计算，不包含 PWM、舵机脉宽或硬件总线代码。云台控制只使用高置信的 `TARGET LOCKED` 靶心坐标；`LOW CONF`、`FRAME CENTER`、`PREDICTING` 和 `TARGET NOT FOUND` 不参与云台跟踪。
-
-控制器以相机原始坐标的画面中心为反馈目标：
-
-```text
-水平误差 ex = 靶心 x - 画面中心 x
-俯仰误差 ey = 靶心 y - 画面中心 y
-水平控制量 = Kp×ex + Ki×Σ(ex×dt) + Kd×d(ex)/dt
-俯仰控制量 = Kp×ey + Ki×Σ(ey×dt) + Kd×d(ey)/dt
-```
-
-每个轴都包含以下保护：
-
-- 静差死区：误差绝对值小于 `GIMBAL_DEADBAND_PX` 时清除积分项并保持姿态。
-- 积分限幅：积分项限制在角度范围内，并在饱和或误差反向时停止继续累积，防止积分饱和。
-- 微分低通：对误差变化率进行指数滤波，抑制噪声和微分尖峰。
-- 输出限幅：每帧水平或俯仰单轴修正角度限制在配置范围内。
-- 角度限幅：最终舵机角度限制在水平、俯仰各自的 0°～180°范围内。
-- 丢失保护：靶心丢失时立即清除两个轴的积分项、微分历史和目标状态，保持最后姿态。
-
-主循环中，`target_status == "TARGET LOCKED"` 时调用 `gimbal_controller.update(target_point, dt)`；其他状态调用 `mark_target_lost()`。模块按控制周期打印下一步转动方向，例如：
-
-```text
-[GIMBAL] status=TRACKING pan_error_px=32.50 pan_action=move_right_1.14deg tilt_error_px=-12.20 tilt_action=move_up_0.43deg pan_attitude_status=moving pan_deg=91.14 tilt_deg=89.57
-[GIMBAL] status=TARGET_LOST pan_deg=91.14 tilt_deg=89.57
-```
-
-打印中的 `hold, pan lower/upper limit` 和 `hold, tilt lower/upper limit` 表示内部目标角到达软件限位，并不证明实际舵机已到达机械限位。PID 此时不会继续向限位外累积积分项；误差反向后才恢复积分和正常跟踪。
-
-方向含义由 `GIMBAL_PAN_DIRECTION` 和 `GIMBAL_TILT_DIRECTION` 配置：
-
-| 参数 | 含义 |
-|---|---|
-| `GIMBAL_PAN_DIRECTION=1` | 水平舵机角度增大时云台向右转 |
-| `GIMBAL_PAN_DIRECTION=-1` | 水平舵机角度增大时云台向左转 |
-| `GIMBAL_TILT_DIRECTION=1` | 俯仰舵机角度增大时云台向下转 |
-| `GIMBAL_TILT_DIRECTION=-1` | 俯仰舵机角度增大时云台向上转 |
-
-主要参数位于 `common/config.py`：画面中心、水平和俯仰的 Kp/Ki/Kd、像素死区、角度积分及输出限幅、微分滤波系数、舵机角度范围和打印间隔。
-
-#### IMU 姿态反馈
-
-`gimbal_pid.py` 支持视觉外环与 IMU 姿态内环串级控制：
-
-```text
-靶心像素误差
-  -> 视觉位置 PID
-  -> 水平、俯仰目标舵机角度
-  -> IMU 姿态相对误差和角速度反馈
-  -> 姿态内环修正角增量
-  -> 打印实际舵机运动指令和到位状态
-```
-
-外环仍以相机画面中心为目标，像素误差产生目标舵机角度。内环以 IMU 相对姿态和角速度为反馈，计算姿态误差；误差小于角度死区且角速度低于速度死区时标记为 `positioned`。到达软件限位时标记为相应的限位状态，并停止继续外推和积分。
-
-需要注意：
-
-- MaixCAM-Pro 内置 QMI8658 是六轴传感器，不含磁力计。
-- 水平 yaw 姿态没有绝对航向参考，只能按首次姿态建立相对反馈，可能因陀螺仪漂移产生长期偏差。
-- 俯仰和横滚可使用重力方向的加速度计长期修正；云台需要在安装后确认欧拉角轴对应关系。
-- 姿态反馈测量的是相机相对姿态，不等于舵机编码器反馈；需标定轴映射和方向，实际到位情况仍需实机验证。
-
-主循环在每一帧都读取一次板载姿态，无论当前靶心是高置信、低置信、预测还是丢失；这样启动后即使最初没有靶心也能进入 `RUNNING` 状态并建立姿态参考。有效反馈只在 `TARGET LOCKED` 时传入云台 PID，靶心丢失时仍只复位 PID 并保持姿态。
-当板载 IMU 初始化或读取失败时，控制器只保留视觉外环，不会停止视觉跟踪，也不会循环报错。
-相机姿态模块只在 MaixCAM-Pro 固件环境中直接导入官方的 `maix.ahrs` 和 `maix.ext_dev.imu`，不再尝试兼容旧路径或其他 Maix 设备。
-
-### 5.10 `control/camera_attitude.py`
-
-该模块封装 MaixCAM-Pro 的板载姿态读取：
-
-- 使用 `maix.ext_dev.imu.IMU("default", mode=DUAL)` 初始化 QMI8658。
-- 使用陀螺仪校准，首次校准会采集约 10000 个样本并保存到 MaixApp 共享目录。
-- 使用 `maix.ahrs.MahonyAHRS(kp, ki)` 融合加速度计和陀螺仪。
-- 按官方接口读取弧度每秒的陀螺仪数据供 AHRS 使用，反馈给 PID 的角速度转换为度每秒。
-- 输出 `pitch_deg`、`roll_deg`、`yaw_deg`、相对水平/俯仰姿态和角速度。
-- 横移轴默认映射到 yaw，俯仰轴默认映射到 pitch。
-- 可通过 `GIMBAL_IMU_PAN_SIGN` 和 `GIMBAL_IMU_TILT_SIGN` 修正传感器坐标与云台运动方向。
-
-启动日志按以下状态输出，方便确认姿态 IMU 是否已经启动：
-
-```text
-[IMU] status=INITIALIZING step=loading_maix_imu
-[IMU] status=READY sensor=QMI8658 ahrs=MahonyAHRS calibration=loaded
-[IMU] status=RUNNING pitch_deg=5.00 roll_deg=-2.00 yaw_deg=30.00 pan_relative_deg=0.00 tilt_relative_deg=0.00 temperature_c=25.00
-```
-
-- 首次读取成功时输出一次完整姿态读数，后续帧不重复。
-- 首次读取失败时只输出一次 `READ_ERROR`，同时继续使用视觉 PID。
-- 初始化失败时输出 `UNAVAILABLE` 和回退原因，不影响视觉跟踪主流程。
-
-推荐的启动步骤：
-
-1. 将云台置于中间机械姿态并保持静止。
-2. 首次运行时完成陀螺仪校准。
-3. 靠近画面中心放置靶心，观察水平、俯仰轴的实际到位方向。
-4. 根据相机安装方向调整 `GIMBAL_IMU_PAN_AXIS`、`GIMBAL_IMU_TILT_AXIS` 和符号。
-5. 舵机出现方向反转时只修改方向配置，不修改视觉靶心坐标。
-
-### 5.11 `common/target_lock.py`
-
-该模块负责在主状态机之外维持目标锁定状态：
-
-- 高置信测量连续达到 `TARGET_LOCK_CONFIRM_FRAMES` 后进入锁定。
-- 锁定后低置信或丢失连续达到 `TARGET_LOSS_CONFIRM_FRAMES` 后解除锁定。
-- 锁定坐标与新测量之间超过 40 px 时不立即接管，避免外框或圆环产生的大跳变污染输出。
-- 正常锁定中的坐标使用平滑系数接近新测量，不替代外框与靶心算法本身。
-- 尚未锁定时无测量返回，不输出可发送的稳定靶心。
-
-目标锁定状态主要保护串口和云台状态切换，算法侧仍以外框几何、红环一致性和角点跟踪为主要可靠性来源。
-
 ## 6. 坐标系统
 
 项目有三套坐标：
 
 | 坐标系 | 范围 | 用途 |
 |---|---|---|
-| 原始相机坐标 | 640x480 | 屏幕显示、云台闭环控制、跟踪 ROI |
+| 原始相机坐标 | 640x480 | 屏幕显示、跟踪 ROI |
 | 校正靶纸坐标 | 210x297 | 红环拟合和靶心计算 |
 | 角点跟踪小图坐标 | 160x120 | LK 特征跟踪 |
 
@@ -653,17 +508,12 @@ red_excess = red - max(green, blue)
   -> TARGET NOT FOUND
 ```
 
-云台状态与靶心状态并行：
-
-- `TARGET LOCKED`：执行水平、俯仰 PID 并打印目标舵机角度变化。
-- `LOW CONF`、`FRAME CENTER`、`PREDICTING` 或 `TARGET NOT FOUND`：复位 PID 积分项并保持当前舵机姿态。
-
 ## 8. 耗时统计
 
 主循环每秒打印一次结构化耗时快照：
 
 ```text
-[TIMING] status=SNAPSHOT frame=649 corner_mode=TRACK fit_status=OK fit_rms=1.90 display_updated=false corner_features=20 camera_io_ms=11.49 target_frame_ms=74.99 target_center_ms=80.48 imu_ms=1.00 gimbal_ms=0.20 annotations_ms=0.00 status_overlay_ms=0.00 display_ms=0.00 total_ms=170.00 fps=5.88
+[TIMING] status=SNAPSHOT frame=649 corner_mode=TRACK fit_status=OK fit_rms=1.90 display_updated=false corner_features=20 camera_io_ms=11.49 target_frame_ms=74.99 target_center_ms=80.48 annotations_ms=0.00 status_overlay_ms=0.00 display_ms=0.00 total_ms=170.00 fps=5.88
 ```
 
 应用状态日志统一使用以下格式：
@@ -672,7 +522,7 @@ red_excess = red - max(green, blue)
 [模块名] status=状态 key=value key=value
 ```
 
-其中 `APP` 表示应用启动，`IMU` 表示姿态传感器状态，`GIMBAL` 表示云台跟踪或丢失状态，`UART` 表示串口状态，`TIMING` 表示每秒耗时快照。字符串中的空格会转换为下划线，浮点值统一保留两位小数，空值显示为 `--`。
+其中 `APP` 表示应用启动，`UART` 表示串口状态，`TIMING` 表示每秒耗时快照。字符串中的空格会转换为下划线，浮点值统一保留两位小数，空值显示为 `--`。
 
 字段含义：
 
@@ -681,8 +531,6 @@ red_excess = red - max(green, blue)
 | `camera_io_ms` | 相机读取及图像格式转换 |
 | `target_frame_ms` | 靶纸重检、LK、透视变换和 ROI |
 | `target_center_ms` | 红环提取和靶心拟合 |
-| `imu_ms` | IMU 读取、姿态解算和首次状态输出 |
-| `gimbal_ms` | PID 更新或目标丢失处理，包含可能的云台日志输出 |
 | `annotations_ms` | 靶框和靶心标记绘制 |
 | `status_overlay_ms` | 实时状态栏绘制 |
 | `display_ms` | `disp.show()` 显示提交耗时 |
@@ -690,7 +538,7 @@ red_excess = red - max(green, blue)
 | `total_ms` | 从循环开始到输出本次快照之前的耗时 |
 | `fps` | 单帧倒数 |
 
-快照每秒输出一次，反映当时的一帧而非平均值，且不包含快照自身的打印耗时。非显示帧不绘制标记和状态栏，视觉检测、IMU 和 PID 仍逐帧运行。
+快照每秒输出一次，反映当时的一帧而非平均值，且不包含快照自身的打印耗时。非显示帧不绘制标记和状态栏，视觉检测仍逐帧运行。
 
 常见诊断：
 
@@ -698,7 +546,6 @@ red_excess = red - max(green, blue)
 - `corner_features` 持续低于 12：角点纹理不足或 ROI 过小。
 - `corner_mode=PREDICT` 频繁出现：LK 质量差或相机晃动过快。
 - `target_center_ms` 高：检查红环分割与拟合开销。
-- `imu_ms` 或 `gimbal_ms` 高：分别检查姿态读取、解算或云台日志输出。
 - `display_ms` 高：显示提交/刷新可能阻塞主循环。
 - 周期重检帧高于普通帧：应检查重检间隔是否过短。
 
@@ -754,61 +601,17 @@ red_excess = red - max(green, blue)
 - `main.py`
 - `app.py`
 - `common/config.py`
-- `common/target_lock.py`
 - `vision/lighting.py`
 - `vision/target_frame.py`
 - `vision/target_center.py`
-- `vision/native_backend.py`
 - `vision/kalman.py`
 - `control/serial_sender.py`
-- `control/gimbal_pid.py`
-- `control/camera_attitude.py`
 - `common/console_output.py`
 - `common/__init__.py`
 - `vision/__init__.py`
 - `control/__init__.py`
-- `vision/native/targetdetect_accel.cpp`
-- `vision/native/build_with_maixcdk.sh`
-- `vision/native/maixcdk_project/app.yaml`
-- `vision/native/maixcdk_project/main/CMakeLists.txt`
-- `vision/native/maixcdk_project/main/src/main.cpp`
-- `vision/native/maixcdk_project/components/targetdetect_accel/CMakeLists.txt`
-- `vision/native/maixcdk_project/components/targetdetect_accel/src/targetdetect_accel.cpp`
 
 应用入口由 `main.py` 启动。
-
-### 原生加速库编译
-
-项目新增 `vision/native/targetdetect_accel.cpp`，用于将以下热点链路迁移到 C++：
-
-- LK 光流 + RANSAC 单应矩阵 + 四角投影
-- 透视矩阵、`warpPerspective`、逆透视回投影
-- 红环轮廓联合圆心拟合（含 NEON 优化分支）
-
-在设备或交叉编译环境中可使用 MaixCDK 构建脚本：
-
-```bash
-cd vision/native
-./build_with_maixcdk.sh
-```
-
-首次运行时，脚本会进入 `maixcdk menuconfig`；在配置界面选择 **MaixCAM** 平台并保存退出。
-
-完整重新配置或源码新增后使用：
-
-```bash
-./build_with_maixcdk.sh build
-```
-
-只修改已有源文件时可加快编译：
-
-```bash
-./build_with_maixcdk.sh build2
-```
-
-不要使用 `maixcdk -p maixcam build`；在当前 MaixCDK CLI 中，平台选择通过 `menuconfig` 保存，实际构建使用 `maixcdk build` 或 `maixcdk build2`。
-
-产物默认输出到 `vision/native/libtargetdetect_accel.so`，依赖库同步到 `vision/native/dl_lib/`。运行时可通过环境变量 `TARGETDETECT_NATIVE_LIB` 和 `TARGETDETECT_NATIVE_DL_LIB_DIR` 覆盖库与依赖目录。
 
 ### GPIO 与补光灯
 
@@ -977,7 +780,6 @@ GPIO：GPIOB3
 4. 阅读 `vision/target_center.py`，理解靶心提取和置信度。
 5. 阅读 `vision/kalman.py`，理解丢失帧预测。
 6. 阅读 `vision/lighting.py`，理解补光状态。
-7. 阅读 `control/gimbal_pid.py`，理解水平、俯仰误差和 PID 输出。
 8. 修改前先运行静止画面、轻微晃动、快速晃动和目标遮挡四类场景。
 9. 观察每秒一次的 `timing` 日志，定位速度瓶颈。
 
