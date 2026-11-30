@@ -16,52 +16,14 @@ from common.config import (
     CORNER_TRACK_SCALE,
     DISPLAY_UPDATE_INTERVAL,
     FAR_TARGET_AREA_RATIO,
-    GIMBAL_CENTER_X,
-    GIMBAL_CENTER_Y,
-    GIMBAL_DEADBAND_PX,
-    GIMBAL_DERIVATIVE_FILTER_ALPHA,
-    GIMBAL_ENABLED,
-    GIMBAL_INITIAL_PAN_DEG,
-    GIMBAL_INITIAL_TILT_DEG,
-    GIMBAL_IMU_ATTITUDE_DEADBAND_DEG,
-    GIMBAL_IMU_ATTITUDE_KD,
-    GIMBAL_IMU_ATTITUDE_KP,
-    GIMBAL_IMU_ATTITUDE_OUTPUT_LIMIT_DEG,
-    GIMBAL_IMU_ATTITUDE_VELOCITY_DEADBAND_DPS,
-    GIMBAL_IMU_CALIBRATION_SAMPLES,
-    GIMBAL_IMU_ENABLED,
-    GIMBAL_IMU_FORCE_CALIBRATE,
-    GIMBAL_IMU_MAHONY_KI,
-    GIMBAL_IMU_MAHONY_KP,
-    GIMBAL_IMU_PAN_AXIS,
-    GIMBAL_IMU_PAN_SIGN,
-    GIMBAL_IMU_TILT_AXIS,
-    GIMBAL_IMU_TILT_SIGN,
-    GIMBAL_INTEGRAL_LIMIT_DEG,
-    GIMBAL_MAX_DT,
-    GIMBAL_OUTPUT_DEADBAND_DEG,
-    GIMBAL_OUTPUT_LIMIT_DEG,
-    GIMBAL_PAN_DIRECTION,
-    GIMBAL_PAN_KD,
-    GIMBAL_PAN_KI,
-    GIMBAL_PAN_KP,
-    GIMBAL_PAN_LIMIT_DEG,
-    GIMBAL_PRINT_INTERVAL,
-    GIMBAL_TILT_DIRECTION,
-    GIMBAL_TILT_KD,
-    GIMBAL_TILT_KI,
-    GIMBAL_TILT_KP,
-    GIMBAL_TILT_LIMIT_DEG,
     TARGET_LOCK_CONFIRM_FRAMES,
     TARGET_LOSS_CONFIRM_FRAMES,
     TIMING_PRINT_INTERVAL,
     UART_SEND_INTERVAL,
 )
 
-from control.camera_attitude import CameraAttitude
 from common.console_output import print_status
 from common.target_lock import TargetLockHysteresis
-from control.gimbal_pid import TwoAxisGimbalPID
 from vision.kalman import TargetKalman
 from vision.lighting import update_fill_light
 from vision.target_center import (
@@ -229,59 +191,6 @@ def main():
     cam.skip_frames(20)
 
     kalman = TargetKalman()
-    gimbal_controller = None
-    if GIMBAL_ENABLED:
-        gimbal_controller = TwoAxisGimbalPID(
-            frame_width=CAMERA_WIDTH,
-            frame_height=CAMERA_HEIGHT,
-            center_x=GIMBAL_CENTER_X,
-            center_y=GIMBAL_CENTER_Y,
-            pan_kp=GIMBAL_PAN_KP,
-            pan_ki=GIMBAL_PAN_KI,
-            pan_kd=GIMBAL_PAN_KD,
-            tilt_kp=GIMBAL_TILT_KP,
-            tilt_ki=GIMBAL_TILT_KI,
-            tilt_kd=GIMBAL_TILT_KD,
-            deadband_px=GIMBAL_DEADBAND_PX,
-            output_deadband_deg=GIMBAL_OUTPUT_DEADBAND_DEG,
-            integral_limit_deg=GIMBAL_INTEGRAL_LIMIT_DEG,
-            output_limit_deg=GIMBAL_OUTPUT_LIMIT_DEG,
-            derivative_filter_alpha=GIMBAL_DERIVATIVE_FILTER_ALPHA,
-            max_dt=GIMBAL_MAX_DT,
-            initial_pan_deg=GIMBAL_INITIAL_PAN_DEG,
-            initial_tilt_deg=GIMBAL_INITIAL_TILT_DEG,
-            pan_limit_deg=GIMBAL_PAN_LIMIT_DEG,
-            tilt_limit_deg=GIMBAL_TILT_LIMIT_DEG,
-            print_interval=GIMBAL_PRINT_INTERVAL,
-            pan_direction=GIMBAL_PAN_DIRECTION,
-            tilt_direction=GIMBAL_TILT_DIRECTION,
-            attitude_kp=GIMBAL_IMU_ATTITUDE_KP,
-            attitude_kd=GIMBAL_IMU_ATTITUDE_KD,
-            attitude_deadband_deg=(
-                GIMBAL_IMU_ATTITUDE_DEADBAND_DEG
-            ),
-            attitude_velocity_deadband_dps=(
-                GIMBAL_IMU_ATTITUDE_VELOCITY_DEADBAND_DPS
-            ),
-            attitude_output_limit_deg=(
-                GIMBAL_IMU_ATTITUDE_OUTPUT_LIMIT_DEG
-            )
-        )
-    camera_attitude = None
-    if GIMBAL_IMU_ENABLED and gimbal_controller is not None:
-        camera_attitude = CameraAttitude(
-            pan_axis=GIMBAL_IMU_PAN_AXIS,
-            tilt_axis=GIMBAL_IMU_TILT_AXIS,
-            pan_sign=GIMBAL_IMU_PAN_SIGN,
-            tilt_sign=GIMBAL_IMU_TILT_SIGN,
-            mahony_kp=GIMBAL_IMU_MAHONY_KP,
-            mahony_ki=GIMBAL_IMU_MAHONY_KI,
-            force_calibrate=GIMBAL_IMU_FORCE_CALIBRATE,
-            calibration_samples=(
-                GIMBAL_IMU_CALIBRATION_SAMPLES
-            )
-        )
-
     last_time = time.monotonic()
     last_timing_print = time.monotonic()
     last_uart_send = time.monotonic()
@@ -310,8 +219,6 @@ def main():
             "target_frame": 0.0,
             "target_center": 0.0,
             "kalman": 0.0,
-            "imu": 0.0,
-            "gimbal": 0.0,
             "annotations": 0.0,
             "status_overlay": 0.0,
             "uart": 0.0,
@@ -584,31 +491,6 @@ def main():
             kalman.reset()
             module_times["kalman"] += time.monotonic() - stage_start
 
-        if gimbal_controller is not None:
-            attitude_feedback = None
-            if camera_attitude is not None:
-                stage_start = time.monotonic()
-                attitude_reading = camera_attitude.read(
-                    now=stage_start
-                )
-                module_times["imu"] += time.monotonic() - stage_start
-                if attitude_reading.get("valid", False):
-                    attitude_feedback = attitude_reading
-
-            stage_start = time.monotonic()
-            if (
-                target_status == "TARGET LOCKED"
-                and target_point is not None
-            ):
-                gimbal_controller.update(
-                    target_point,
-                    dt,
-                    attitude_feedback=attitude_feedback
-                )
-            else:
-                gimbal_controller.mark_target_lost()
-            module_times["gimbal"] += time.monotonic() - stage_start
-
         # ----------------------------------------------------
         # FPS 显示
         # ----------------------------------------------------
@@ -746,8 +628,6 @@ def main():
                 camera_io_ms=timing_report["modules_ms"]["camera_io"],
                 target_frame_ms=timing_report["modules_ms"]["target_frame"],
                 target_center_ms=timing_report["modules_ms"]["target_center"],
-                imu_ms=timing_report["modules_ms"]["imu"],
-                gimbal_ms=timing_report["modules_ms"]["gimbal"],
                 annotations_ms=timing_report["modules_ms"]["annotations"],
                 status_overlay_ms=timing_report["modules_ms"]["status_overlay"],
                 display_ms=timing_report["modules_ms"]["display_show"],
