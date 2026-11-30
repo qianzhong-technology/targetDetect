@@ -16,8 +16,9 @@ RECT_HEIGHT = 297
 CENTER_DETECT_SCALE = 0.4
 FAR_CENTER_DETECT_SCALE = 0.55
 
-# 五个红色同心圆的理论半径，单位：mm
-RING_RADII_MM = [20, 40, 60, 80, 100]
+# 比赛靶子在校正图中的实测红环半径，单位：pixel
+# 校正自 docs/20261125203232.jpeg 的端到端拟合结果。
+RING_RADII_MM = [23, 42, 62, 81, 100]
 
 # 校正图中的理论半径，单位：pixel
 PIXELS_PER_MM = 1.0
@@ -78,7 +79,7 @@ RED_CLOSE_KERNEL = cv2.getStructuringElement(
 MAX_POINTS_PER_RING = 80
 
 # 搜索理论圆环时允许的径向误差
-RING_SEARCH_TOLERANCE = 8
+RING_SEARCH_TOLERANCE = 7
 
 # RMS 高于此值时将靶心标记为低置信度。
 FIT_RMS_WARNING_THRESHOLD = 5.0
@@ -89,7 +90,7 @@ CENTER_MAX_OFFSET_PX = 25.0
 
 # 是否检查拟合半径与理论半径是否接近
 CHECK_RING_RADIUS = True
-MAX_RADIUS_ERROR = 11.0
+MAX_RADIUS_ERROR = 8.0
 
 # 控制台耗时统计的输出间隔，单位为秒。
 TIMING_PRINT_INTERVAL = 1.0
