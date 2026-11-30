@@ -7,8 +7,6 @@ import cv2
 import numpy as np
 
 from common.config import (
-    TARGET_ACCEL_USE_CPP_LK,
-    TARGET_ACCEL_USE_CPP_PERSPECTIVE,
     CORNER_TRACK_MAX_FEATURES,
     CORNER_TRACK_MAX_FRAMES,
     CORNER_TRACK_MIN_FEATURES,
@@ -45,9 +43,6 @@ from common.config import (
     TRACKING_ROI_MIN_HEIGHT,
     TRACKING_ROI_MIN_WIDTH,
 )
-from vision.native_backend import get_native_backend
-
-_NATIVE_BACKEND = get_native_backend()
 
 LK_FLOW_OPTIONS = {
     "winSize": (11, 11),
@@ -1187,50 +1182,16 @@ class TargetCornerTracker:
 
         current_corners = None
         tracked_points = None
-        use_native_lk = (
-            TARGET_ACCEL_USE_CPP_LK
-            and _NATIVE_BACKEND.is_available
+        next_points, forward_status, _ = cv2.calcOpticalFlowPyrLK(
+            previous_gray,
+            gray,
+            previous_points,
+            np.empty_like(previous_points),
+            **LK_FLOW_OPTIONS
         )
 
-        if use_native_lk:
-            native_result = _NATIVE_BACKEND.lk_track_corners(
-                previous_gray=previous_gray,
-                gray=gray,
-                previous_points=previous_points,
-                corners=corners,
-                min_features=CORNER_TRACK_MIN_FEATURES,
-                min_inlier_ratio=0.75,
-                support_min_ratio=0.01,
-                area_min_ratio=CORNER_TRACK_AREA_MIN_RATIO,
-                area_max_ratio=CORNER_TRACK_AREA_MAX_RATIO
-            )
-            if native_result is None:
-                return self._tracking_failed(gray)
-
-            current_corners = native_result["corners"]
-            tracked_points = native_result["tracked_points"]
-            max_corner_shift = native_result["max_shift"]
-
-            diagonal = max(
-                np.linalg.norm(corners[0] - corners[2]),
-                np.linalg.norm(corners[1] - corners[3])
-            )
-            if max_corner_shift > max(
-                CORNER_TRACK_MAX_SHIFT * CORNER_TRACK_SCALE,
-                diagonal * 0.35
-            ):
-                return self._tracking_failed(gray)
-        else:
-            next_points, forward_status, _ = cv2.calcOpticalFlowPyrLK(
-                previous_gray,
-                gray,
-                previous_points,
-                np.empty_like(previous_points),
-                **LK_FLOW_OPTIONS
-            )
-
-            if next_points is None or forward_status is None:
-                return self._tracking_failed(gray)
+        if next_points is None or forward_status is None:
+            return self._tracking_failed(gray)
 
             current = next_points.reshape(-1, 2)
             forward_ok = forward_status.reshape(-1) != 0
@@ -1439,18 +1400,6 @@ def make_homography(corners):
         左上、右上、右下、左下
     """
 
-    if (
-        TARGET_ACCEL_USE_CPP_PERSPECTIVE
-        and _NATIVE_BACKEND.is_available
-    ):
-        homography = _NATIVE_BACKEND.make_homography(
-            corners,
-            RECT_WIDTH,
-            RECT_HEIGHT
-        )
-        if homography is not None:
-            return homography
-
     top_edge = np.linalg.norm(corners[1] - corners[0])
     right_edge = np.linalg.norm(corners[2] - corners[1])
 
@@ -1478,19 +1427,6 @@ def make_homography(corners):
 
 
 def rectify_image(frame, H):
-    if (
-        TARGET_ACCEL_USE_CPP_PERSPECTIVE
-        and _NATIVE_BACKEND.is_available
-    ):
-        rectified = _NATIVE_BACKEND.warp_perspective(
-            frame,
-            H,
-            RECT_WIDTH,
-            RECT_HEIGHT
-        )
-        if rectified is not None:
-            return rectified
-
     rectified = cv2.warpPerspective(
         frame,
         H,
@@ -1505,21 +1441,6 @@ def rectified_to_camera(center, H):
 
     if center is None:
         return None
-
-    if (
-        TARGET_ACCEL_USE_CPP_PERSPECTIVE
-        and _NATIVE_BACKEND.is_available
-    ):
-        original = _NATIVE_BACKEND.inverse_project_point(
-            center,
-            H
-        )
-        if original is not None:
-            x = float(original[0])
-            y = float(original[1])
-            if math.isfinite(x) and math.isfinite(y):
-                return x, y
-            return None
 
     # 求逆矩阵
     if H is None or not np.isfinite(H).all():
