@@ -1193,86 +1193,86 @@ class TargetCornerTracker:
         if next_points is None or forward_status is None:
             return self._tracking_failed(gray)
 
-            current = next_points.reshape(-1, 2)
-            forward_ok = forward_status.reshape(-1) != 0
-            valid = (
-                forward_ok
-                & np.isfinite(current).all(axis=1)
-            )
+        current = next_points.reshape(-1, 2)
+        forward_ok = forward_status.reshape(-1) != 0
+        valid = (
+            forward_ok
+            & np.isfinite(current).all(axis=1)
+        )
 
-            previous_valid = previous_points.reshape(-1, 2)[valid]
-            current_valid = current[valid]
-            if len(previous_valid) < CORNER_TRACK_MIN_FEATURES:
-                return self._tracking_failed(gray)
+        previous_valid = previous_points.reshape(-1, 2)[valid]
+        current_valid = current[valid]
+        if len(previous_valid) < CORNER_TRACK_MIN_FEATURES:
+            return self._tracking_failed(gray)
 
-            homography, inlier_mask = cv2.findHomography(
-                previous_valid,
-                current_valid,
-                cv2.RANSAC,
-                3.0
-            )
-            if homography is None or inlier_mask is None:
-                return self._tracking_failed(gray)
+        homography, inlier_mask = cv2.findHomography(
+            previous_valid,
+            current_valid,
+            cv2.RANSAC,
+            3.0
+        )
+        if homography is None or inlier_mask is None:
+            return self._tracking_failed(gray)
 
-            inliers = inlier_mask.reshape(-1) != 0
-            inlier_count = int(np.count_nonzero(inliers))
-            if (
-                inlier_count < CORNER_TRACK_MIN_FEATURES
-                or inlier_count / len(previous_valid) < 0.75
-            ):
-                return self._tracking_failed(gray)
+        inliers = inlier_mask.reshape(-1) != 0
+        inlier_count = int(np.count_nonzero(inliers))
+        if (
+            inlier_count < CORNER_TRACK_MIN_FEATURES
+            or inlier_count / len(previous_valid) < 0.75
+        ):
+            return self._tracking_failed(gray)
 
-            previous_corners = corners.reshape(-1, 1, 2)
-            previous_area = abs(cv2.contourArea(previous_corners))
-            inlier_hull = cv2.convexHull(
-                previous_valid[inliers].astype(np.float32).reshape(-1, 1, 2)
-            )
-            support_ratio = (
-                cv2.contourArea(inlier_hull) / previous_area
-                if previous_area > 0
-                else 0.0
-            )
-            if support_ratio < 0.01:
-                return self._tracking_failed(gray)
+        previous_corners = corners.reshape(-1, 1, 2)
+        previous_area = abs(cv2.contourArea(previous_corners))
+        inlier_hull = cv2.convexHull(
+            previous_valid[inliers].astype(np.float32).reshape(-1, 1, 2)
+        )
+        support_ratio = (
+            cv2.contourArea(inlier_hull) / previous_area
+            if previous_area > 0
+            else 0.0
+        )
+        if support_ratio < 0.01:
+            return self._tracking_failed(gray)
 
-            current_corners = cv2.perspectiveTransform(
-                previous_corners,
-                homography
-            ).reshape(-1, 2)
-            if (
-                not np.isfinite(current_corners).all()
-                or not cv2.isContourConvex(
-                    current_corners.astype(np.float32).reshape(-1, 1, 2)
-                )
-            ):
-                return self._tracking_failed(gray)
-
-            current_area = abs(cv2.contourArea(
+        current_corners = cv2.perspectiveTransform(
+            previous_corners,
+            homography
+        ).reshape(-1, 2)
+        if (
+            not np.isfinite(current_corners).all()
+            or not cv2.isContourConvex(
                 current_corners.astype(np.float32).reshape(-1, 1, 2)
-            ))
-            area_ratio = current_area / previous_area if previous_area > 0 else 0.0
-            if not (
-                CORNER_TRACK_AREA_MIN_RATIO
-                <= area_ratio
-                <= CORNER_TRACK_AREA_MAX_RATIO
-            ):
-                return self._tracking_failed(gray)
-
-            diagonal = max(
-                np.linalg.norm(corners[0] - corners[2]),
-                np.linalg.norm(corners[1] - corners[3])
             )
-            corner_shift = np.linalg.norm(
-                current_corners - corners,
-                axis=1
-            )
-            if np.max(corner_shift) > max(
-                CORNER_TRACK_MAX_SHIFT * CORNER_TRACK_SCALE,
-                diagonal * 0.35
-            ):
-                return self._tracking_failed(gray)
+        ):
+            return self._tracking_failed(gray)
 
-            tracked_points = current_valid[inliers].reshape(-1, 1, 2)
+        current_area = abs(cv2.contourArea(
+            current_corners.astype(np.float32).reshape(-1, 1, 2)
+        ))
+        area_ratio = current_area / previous_area if previous_area > 0 else 0.0
+        if not (
+            CORNER_TRACK_AREA_MIN_RATIO
+            <= area_ratio
+            <= CORNER_TRACK_AREA_MAX_RATIO
+        ):
+            return self._tracking_failed(gray)
+
+        diagonal = max(
+            np.linalg.norm(corners[0] - corners[2]),
+            np.linalg.norm(corners[1] - corners[3])
+        )
+        corner_shift = np.linalg.norm(
+            current_corners - corners,
+            axis=1
+        )
+        if np.max(corner_shift) > max(
+            CORNER_TRACK_MAX_SHIFT * CORNER_TRACK_SCALE,
+            diagonal * 0.35
+        ):
+            return self._tracking_failed(gray)
+
+        tracked_points = current_valid[inliers].reshape(-1, 1, 2)
 
         current_delta = current_corners - corners
         near_frame_edge = (
