@@ -35,6 +35,175 @@ main.py
 - `control/serial_sender.py`
   - 状态变化帧和心跳帧串口发送
 
+## 代码调用与状态映射
+
+以下章节中的名称和变量均与源码直接对应，不是仅描述算法原理。
+
+### `main.py -> app.main()`
+
+`main.py` 只执行：
+
+```python
+from app import main
+
+if __name__ == "__main__":
+    main()
+```
+
+真正的逐帧逻辑全部位于 `app.py::main()`。
+
+### 主循环中的核心变量
+
+`app.py::main()` 在每帧开始时从外部状态中继续以下变量：
+
+| 变量 | 当前代码来源 | 本帧含义 |
+|---|---|---|
+| `tracking_roi` | 上一帧靶框或靶心位置 | 靶纸重检区域 |
+| `corner_tracker` | `TargetCornerTracker` 实例 | 保存角点、特征点、速度和预测帧数 |
+| `corners` | 重检或 `corner_tracker.update()` | 当前帧完整四角 |
+| `corners_tracked` | LK 更新是否成功 | 是否进入 `FRAME TRACKED` |
+| `corner_mode` | 重检与跟踪组合状态 | 耗时日志中的角点模式 |
+| `fit_status` | `detect_target_center()` 返回值 | 靶心拟合置信状态 |
+| `fit_rms` | `detect_target_center()` 返回值 | 靶心联合拟合残差 |
+| `center_camera` | 靶心逆透视或靶纸几何中心 | 原始相机坐标 |
+| `serial_target_point` | 高置信靶心门控结果 | 当前可发送坐标 |
+
+每帧结束时，`serial_target_point` 是否为 `None` 决定串口发送的是坐标帧还是丢失帧。
+
+### 角点检测调用链
+
+主循环按下面的真实调用关系处理靶纸：
+
+```text
+app.py::main()
+  -> corner_tracker.needs_redetection(frame_count)
+  -> corner_tracker.get_redetection_roi(...)
+  -> detect_target_corners(roi_frame, reference_corners)
+  -> corner_tracker.initialize(...)
+      或 corner_tracker.update(...)
+  -> make_homography(corners)
+  -> rectify_image(frame, H)
+```
+
+`needs_redetection()` 的实现位于 `TargetCornerTracker`：
+
+- 预测状态：第一帧重检，之后每 `CORNER_PREDICT_DETECT_INTERVAL=6` 帧重检
+- 正常活动跟踪：每 `CORNER_DETECT_INTERVAL=15` 帧重检
+- 不活动或丢失：每 `CORNER_LOST_DETECT_INTERVAL=2` 帧重检
+
+重检通过 `detect_target_corners()` 后，角点会先加回 ROI 左上偏移：
+
+```python
+corners[:, 0] += detect_x1
+corners[:, 1] += detect_y1
+```
+
+### `detect_target_corners()` 的实际分支
+
+`vision/target_frame.py::detect_target_corners()` 内部实际执行顺序为：
+
+1. 按 `FRAME_DETECT_SCALE=0.40` 缩放原图。
+2. 使用 `FRAME_HSV_LOW/HIGH` 创建 HSV 黑色掩膜。
+3. 对掩膜执行矩形核闭运算两次。
+4. `cv2.findContours(..., RETR_TREE, CHAIN_APPROX_SIMPLE)` 查找轮廓。
+5. `_deduplicate_frame_candidates()` 去重候选。
+6. 对最高分候选调用 `_fit_quad_edge_lines()` 亚像素修正。
+7. HSV 无候选时，调用灰度 Otsu 的 `THRESH_BINARY_INV` 重试。
+8. 有参考角点时，按面积比、中心偏移、角点偏移筛选候选。
+9. 最终以候选分数或参考几何一致性排序并返回四角。
+
+候选是否进入下一阶段由以下两个实际约束共同控制：
+
+- `_matches_target_aspect()` 检查靶纸与校正比例偏差
+- `_quadrilateral_border_quality()` 检查边缘覆盖、内部洁净度和边框质量
+
+当前实现中，`detect_target_corners()` 的返回值是二元组：
+
+```python
+corners, black_mask
+```
+
+主循环解包后，只有 `corners is not None` 的候选进入透视校正。
+
+### LK 分支的实际代码对应
+
+正常跟踪由 `TargetCornerTracker.update()` 调用：
+
+```python
+next_points, forward_status, _ = cv2.calcOpticalFlowPyrLK(
+    previous_gray,
+    gray,
+    previous_points,
+    np.empty_like(previous_points),
+    **LK_FLOW_OPTIONS
+)
+```
+
+成功分支依次调用：
+
+- `cv2.findHomography(..., cv2.RANSAC, 3.0)`
+- `cv2.perspectiveTransform(...)`
+- `cv2.isContourConvex(...)`
+- `cv2.contourArea(...)`
+- 每角位移和速度计算
+
+失败分支不直接改变原角点，而是调用同一个 `_tracking_failed(gray)`；该方法会先尝试把旧角点按 `corner_velocity` 外推，而不是接受本帧异常 LK 点。
+
+速度更新对应：
+
+```python
+CORNER_TRACK_VELOCITY_ALPHA * current_delta
++ (1.0 - CORNER_TRACK_VELOCITY_ALPHA) * old_velocity
+```
+
+正常微动时再按 `CORNER_TRACK_SMOOTH_ALPHA` 与旧角点平滑；快速运动且符合速度预测时直接采用 LK 新角点。
+
+### 靶心检测调用链
+
+主循环在四角有效时执行：
+
+```python
+H = make_homography(corners)
+
+if corner_tracker.is_predicted:
+    center_camera = target_frame_center_to_camera(H)
+    fit_status = "frame center fallback"
+else:
+    rectified = rectify_image(frame, H)
+    (
+        center_rectified,
+        fit_rms,
+        radii,
+        selected_mask,
+        fit_status,
+        red_low_light_info,
+    ) = detect_target_center(
+        rectified,
+        distant=target_area_ratio <= FAR_TARGET_AREA_RATIO,
+    )
+```
+
+因此预测状态直接跳过本帧红环拟合；它使用预测框的靶纸几何中心，不将预测点标记为红环靶心。
+
+`detect_target_center()` 的实际返回类型是六元组：
+
+```python
+(
+    center,
+    rms,
+    radii,
+    selected_mask,
+    fit_status,
+    red_low_light_info,
+)
+```
+
+主循环只使用前两个和第五个核心字段：
+
+- `center_rectified` 用于逆透视
+- `fit_rms` 用于状态栏和日志
+- `fit_status` 决定靶心状态
+
 ## 2. 初始状态
 
 程序启动时：
@@ -266,6 +435,28 @@ center_camera = perspectiveTransform(center_rectified, H_inv)
 
 靶心检测位于 `vision/target_center.py::detect_target_center()`。
 
+该函数的真实回退链以源码中的两个条件为控制入口：
+
+```python
+if center is None or rms is None or rms > FIT_RMS_WARNING_THRESHOLD:
+    # 尝试暗红掩膜
+
+if distant and (
+    center is None
+    or rms is None
+    or rms > FIT_RMS_WARNING_THRESHOLD
+):
+    # 尝试远距低反差掩膜
+```
+
+这里的 `distant` 不是当前代码硬编码地根据像素半径判断，而是由 `app.py` 根据靶纸面积传入：
+
+```python
+distant=target_area_ratio <= FAR_TARGET_AREA_RATIO
+```
+
+其中 `target_area_ratio` 来自当前四角轮廓面积除以 `CAMERA_WIDTH * CAMERA_HEIGHT`。
+
 校正图先缩放到约 40% 分辨率：
 
 - `process_width = rectified_width * 0.4`
@@ -310,6 +501,14 @@ red_excess >= 8
 8. 联合拟合共享圆心和独立半径
 9. 检查相邻环间距和拟合 RMS
 
+快速拟合对应 `_fit_target_center()` 中的候选列表和联合拟合逻辑：
+
+- `_candidate_has_angular_coverage()` 检查候选环角度覆盖
+- `_candidate_fit_rms()` 计算候选评分
+- `joint_circle_fit()` 使用共享圆心和独立半径拟合
+- `calculate_fit_rms()` 计算最终残差
+- `CHECK_RING_RADIUS` 和 `MAX_RADIUS_ERROR` 控制拟合半径约束
+
 联合拟合失败后进入像素兜底：
 
 1. 在掩膜中取得所有红色像素
@@ -321,6 +520,14 @@ red_excess >= 8
 7. 若有多个初始圆心，按 RMS 和靶纸中心偏移评分
 
 像素兜底只在轮廓拟合不足时执行，避免每帧重复高成本拟合。
+
+像素兜底对应 `_fit_target_center_pixels()`：
+
+- `collect_ring_points()` 按理论半径和 `RING_SEARCH_TOLERANCE` 收集像素
+- `cv2.fitEllipse()` 为每环拟合椭圆
+- 中位数用于估计共享圆心
+- `check_angular_coverage()` 再次检查扇区覆盖
+- 最后按 RMS 和靶纸中心偏移选择候选
 
 ### 7.2 暗红补充回退
 
@@ -344,6 +551,21 @@ red_excess >= 8
 
 暗红回退不会覆盖主算法；只有主拟合不足或低置信时才使用。
 
+暗红回退对应源码中的：
+
+```python
+expanded_mask, low_light_candidate_count = extract_dim_red_mask(
+    process_image,
+    base_mask,
+)
+```
+
+只有 `low_light_candidate_count > 0` 时才调用第二次 `fit_target_center()`。合并采用更低 RMS：
+
+```python
+expanded_rms < rms
+```
+
 ### 7.3 远距低反差回退
 
 靶纸面积小于画面面积 8% 时，若标准拟合未得到可信结果，启用远距重试：
@@ -359,6 +581,22 @@ red_excess >= 8
 如果中间结果已经是 `OK`，停止后续重试。
 
 远距回退只改变红色分割阈值和工作分辨率，不改变五环理论几何。
+
+源码中的 `retry_options` 实际是：
+
+```python
+(
+    (CENTER_DETECT_SCALE, FAR_RED_EXCESS_THRESHOLD),
+    (FAR_CENTER_DETECT_SCALE, FAR_RED_EXCESS_THRESHOLD),
+    (FAR_CENTER_DETECT_SCALE, FAR_WEAK_RED_EXCESS_THRESHOLD),
+)
+```
+
+对应：
+
+1. 40% 分辨率，红差阈值 3
+2. 55% 分辨率，红差阈值 3
+3. 55% 分辨率，红差阈值 1
 
 ### 7.4 靶心拟合失败回退
 
@@ -379,6 +617,23 @@ red_excess >= 8
 ```
 
 几何中心由标准校正图 `(104.5,148.0)` 反投影回原图得到。
+
+实际回退由主循环完成，而不是由靶心拟合函数直接切换到卡尔曼：
+
+```python
+if center_rectified is not None:
+    center_camera = rectified_to_camera(center_rectified, H)
+else:
+    center_camera = target_frame_center_to_camera(H)
+    fit_status = "frame center fallback"
+```
+
+另外，当角点处于预测状态时，主循环根本不会调用 `detect_target_center()`，而直接执行：
+
+```python
+center_camera = target_frame_center_to_camera(H)
+fit_status = "frame center fallback"
+```
 
 ## 8. 卡尔曼状态
 
@@ -425,6 +680,26 @@ decay = max(0.05, 1.0 - 0.12 * (missed_frames - 5))
 
 角点不存在时直接执行 `kalman.reset()`，清除位置、速度、协方差和丢失计数。
 
+### 代码级更新和预测映射
+
+主循环对卡尔曼的调用只有两处：
+
+```python
+kalman.update(center_camera, dt)
+kalman.predict(dt)
+```
+
+`update()` 位于 `vision/kalman.py`，实际行为是：
+
+- 首次测量：初始化位置并把速度置零
+- 后续测量：从位置增量除以 `dt` 得到测量速度
+- 速度限制在每轴 ±500 px/s
+- 新旧速度按 `0.75` 新速度、`0.25` 旧速度融合
+- 跳变超过 120 px 时不更新速度，只更新位置
+- 每次高置信测量都会把 `missed_frames` 清零
+
+主循环没有把 `update()` 的返回值写回 `target_point`；绿色靶心始终使用本帧 `center_camera`。也就是说，卡尔曼只维护状态和预测速度，不平滑绿色靶心输出。
+
 ## 9. 靶心状态机
 
 主循环按以下优先级确定靶心状态：
@@ -442,6 +717,40 @@ corners 存在且 kalman 已初始化且靶心没有本帧测量
 没有四角且没有可用预测
   -> TARGET NOT FOUND
 ```
+
+实际源码中的状态判断位于 `app.py::main()`，顺序是：
+
+```python
+measured_target_valid = (
+    center_camera is not None
+    and fit_status == "OK"
+    and math.isfinite(float(center_camera[0]))
+    and math.isfinite(float(center_camera[1]))
+)
+
+if measured_target_valid:
+    serial_target_point = center_camera
+    target_status = "TARGET LOCKED"
+elif center_camera is not None:
+    if fit_status == "frame center fallback":
+        target_status = "FRAME CENTER"
+    else:
+        target_status = "LOW CONF"
+elif corners is not None and kalman.initialized:
+    predict_target = kalman.predict(dt)
+    target_status = "PREDICTING"
+else:
+    kalman.reset()
+    target_status = "TARGET NOT FOUND"
+```
+
+该分支与串口门控直接绑定：
+
+- `TARGET LOCKED`：`serial_target_point=center_camera`
+- `FRAME CENTER`：串口点仍为 `None`
+- `LOW CONF`：串口点仍为 `None`
+- `PREDICTING`：串口点仍为 `None`
+- `TARGET NOT FOUND`：串口发送固定丢失帧
 
 状态含义：
 
