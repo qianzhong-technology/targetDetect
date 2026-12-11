@@ -16,6 +16,7 @@ from common.config import (
     CORNER_TRACK_SCALE,
     DISPLAY_UPDATE_INTERVAL,
     FAR_TARGET_AREA_RATIO,
+    LOST_FULL_SEARCH_MISSES,
     TIMING_PRINT_INTERVAL,
     UART_SEND_INTERVAL,
 )
@@ -194,7 +195,11 @@ def main():
 
     frame_count = 0
     tracking_roi = (0, 0, CAMERA_WIDTH, CAMERA_HEIGHT)
+    lost_full_search_misses = 0
     corner_tracker = TargetCornerTracker()
+    target_confirmed = False
+    target_valid_hits = 0
+    target_confirm_misses = 0
 
     print_status(
         "APP",
@@ -252,6 +257,7 @@ def main():
         roi_x1, roi_y1, roi_x2, roi_y2 = tracking_roi
         detect_corners = corner_tracker.needs_redetection(frame_count)
         corner_mode = "DETECT" if detect_corners else "TRACK"
+        active_far = corner_tracker.is_far_target()
         prediction_anchor = (
             detect_raw_target_center(frame)
             if corner_tracker.is_predicted
@@ -288,11 +294,13 @@ def main():
                 reference_corners[:, 1] -= detect_y1
             corners, _ = detect_target_corners(
                 roi_frame,
-                reference_corners
+                reference_corners,
+                fast=corner_tracker.is_active and not active_far
             )
             if corners is not None:
                 corners[:, 0] += detect_x1
                 corners[:, 1] += detect_y1
+                lost_full_search_misses = 0
 
         if corners is not None:
             accepted_corners = corner_tracker.initialize(
@@ -312,9 +320,18 @@ def main():
                 corner_mode = "DETECT+TRACK"
                 if corner_tracker.is_predicted:
                     corner_mode = "DETECT+PREDICT"
+            else:
+                corners = None
         else:
             if detect_corners and not corner_tracker.is_predicted:
-                tracking_roi = (0, 0, CAMERA_WIDTH, CAMERA_HEIGHT)
+                lost_full_search_misses += 1
+                if lost_full_search_misses >= LOST_FULL_SEARCH_MISSES:
+                    tracking_roi = (
+                        0,
+                        0,
+                        CAMERA_WIDTH,
+                        CAMERA_HEIGHT,
+                    )
             if corner_tracker.is_active:
                 corners = corner_tracker.update(
                     frame,
@@ -332,9 +349,10 @@ def main():
                     corner_mode = "PREDICT"
 
         module_times["target_frame"] += time.monotonic() - stage_start
+        if corners is not None:
+            lost_full_search_misses = 0
         if corners is None:
             corner_mode = "LOST"
-            tracking_roi = (0, 0, CAMERA_WIDTH, CAMERA_HEIGHT)
 
         center_camera = None
         center_rectified = None
@@ -432,7 +450,7 @@ def main():
         )
         serial_target_point = (
             center_camera
-            if measured_target_valid
+            if measured_target_valid and target_confirmed
             else None
         )
 
@@ -443,34 +461,79 @@ def main():
                 dt
             )
             module_times["kalman"] += time.monotonic() - stage_start
-            target_status = "TARGET LOCKED"
-            target_status_color = (0, 255, 0)
-            target_point = center_camera
+            target_valid_hits += 1
+            target_confirm_misses = 0
+            if target_valid_hits >= 2:
+                target_confirmed = True
+                target_status = "TARGET LOCKED"
+                target_status_color = (0, 255, 0)
+                target_point = center_camera
+                serial_target_point = center_camera
+            else:
+                target_status = "TARGET ACQUIRING"
+                target_status_color = (0, 165, 255)
+                target_point = center_camera
 
         elif center_camera is not None:
-            target_status = (
-                "FRAME CENTER"
-                if fit_status == "frame center fallback"
-                else "LOW CONF"
-            )
-            target_status_color = (0, 165, 255)
-            target_point = (center_camera[0], center_camera[1])
+            target_valid_hits = 0
+            target_confirm_misses += 1
+            if target_confirmed and target_confirm_misses <= 3:
+                target_status = (
+                    "FRAME CENTER"
+                    if fit_status == "frame center fallback"
+                    else "LOW CONF"
+                )
+                target_status_color = (0, 165, 255)
+                target_point = (center_camera[0], center_camera[1])
+            else:
+                target_confirmed = False
+                target_status = (
+                    "FRAME CENTER"
+                    if fit_status == "frame center fallback"
+                    else "LOW CONF"
+                )
+                target_status_color = (0, 165, 255)
+                target_point = (center_camera[0], center_camera[1])
+                kalman.reset()
 
         elif corners is not None and kalman.initialized:
-            target_status = "PREDICTING"
-            target_status_color = (0, 165, 255)
+            target_valid_hits = 0
+            target_confirm_misses += 1
             stage_start = time.monotonic()
             filtered_center = kalman.predict(dt)
             module_times["kalman"] += time.monotonic() - stage_start
-            if filtered_center is not None:
+            if target_confirmed and target_confirm_misses <= 3 and filtered_center is not None:
                 fx, fy = filtered_center
                 target_status = "PREDICTING"
                 target_status_color = (0, 165, 255)
                 target_point = (fx, fy)
+            else:
+                target_confirmed = False
+                target_status = "PREDICTING"
+                target_status_color = (0, 165, 255)
+                if filtered_center is not None:
+                    target_point = filtered_center
+                kalman.reset()
         else:
-            stage_start = time.monotonic()
-            kalman.reset()
-            module_times["kalman"] += time.monotonic() - stage_start
+            target_valid_hits = 0
+            target_confirm_misses += 1
+            if target_confirmed and target_confirm_misses <= 3:
+                stage_start = time.monotonic()
+                filtered_center = kalman.predict(dt)
+                module_times["kalman"] += time.monotonic() - stage_start
+                if filtered_center is not None:
+                    target_status = "PREDICTING"
+                    target_status_color = (0, 165, 255)
+                    target_point = filtered_center
+                else:
+                    target_confirmed = False
+                    target_status = "TARGET NOT FOUND"
+                    target_status_color = (0, 0, 255)
+            else:
+                target_confirmed = False
+                stage_start = time.monotonic()
+                kalman.reset()
+                module_times["kalman"] += time.monotonic() - stage_start
 
         # ----------------------------------------------------
         # FPS 显示

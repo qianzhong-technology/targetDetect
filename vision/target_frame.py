@@ -28,12 +28,20 @@ from common.config import (
     CORNER_TRACK_AREA_MAX_RATIO,
     CORNER_TRACK_REJECTED_FRAMES,
     CORNER_TRACK_SCALE,
+    FAR_TARGET_AREA_RATIO,
+    FAR_CORNER_TRACK_MIN_FEATURES,
+    FAR_CORNER_TRACK_MAX_SHIFT,
+    FAR_CORNER_TRACK_AREA_MIN_RATIO,
+    FAR_CORNER_TRACK_AREA_MAX_RATIO,
+    FAR_CORNER_TRACK_REJECTED_FRAMES,
+    FAR_LOST_DETECT_INTERVAL,
     FRAME_CLOSE_KERNEL,
     FRAME_ASPECT_TOLERANCE,
     FRAME_ASPECT_WIDE_TOLERANCE,
     FRAME_EDGE_FIT_SAMPLES,
     FRAME_EDGE_FIT_STRIP_PX,
     FRAME_DETECT_SCALE,
+    FRAME_FAST_DETECT_SCALE,
     FRAME_MIN_AREA_RATIO,
     FRAME_HSV_HIGH,
     FRAME_HSV_LOW,
@@ -375,7 +383,7 @@ def _fit_quad_edge_lines(mask, quad):
     return refined
 
 
-def detect_target_corners(frame, reference_corners=None):
+def detect_target_corners(frame, reference_corners=None, fast=False):
     """
     从原始相机图像中寻找黑色矩形边框。
 
@@ -386,9 +394,14 @@ def detect_target_corners(frame, reference_corners=None):
     如果未找到可靠的四边形，返回 None。
     """
 
+    detect_scale = (
+        FRAME_FAST_DETECT_SCALE
+        if fast
+        else FRAME_DETECT_SCALE
+    )
     analysis_size = (
-        max(1, int(frame.shape[1] * FRAME_DETECT_SCALE)),
-        max(1, int(frame.shape[0] * FRAME_DETECT_SCALE))
+        max(1, int(frame.shape[1] * detect_scale)),
+        max(1, int(frame.shape[0] * detect_scale))
     )
     analysis_frame = cv2.resize(
         frame,
@@ -419,7 +432,7 @@ def detect_target_corners(frame, reference_corners=None):
 
         contours, _ = cv2.findContours(
             mask,
-            cv2.RETR_TREE,
+            cv2.RETR_LIST,
             cv2.CHAIN_APPROX_SIMPLE
         )
 
@@ -625,15 +638,54 @@ class TargetCornerTracker:
                 and self.predicted_corners is not None
                 and self.corner_velocity is not None
             )
+        required_features = self._minimum_tracking_features()
         return (
             self.previous_gray is not None
             and self.previous_points is not None
-            and len(self.previous_points) >= CORNER_TRACK_MIN_FEATURES
+            and len(self.previous_points) >= required_features
         )
 
     @property
     def is_predicted(self):
         return self.predicted_frames > 0
+
+    def is_far_target(self):
+        if (
+            self.corners is None
+            or self.track_width is None
+            or self.track_height is None
+        ):
+            return False
+        frame_area = (
+            float(self.track_width)
+            * float(self.track_height)
+        )
+        if frame_area <= 0:
+            return False
+        target_area = abs(cv2.contourArea(
+            self.corners.astype(np.float32).reshape(-1, 1, 2)
+        ))
+        return target_area / frame_area <= FAR_TARGET_AREA_RATIO
+
+    def _minimum_tracking_features(self):
+        if self.is_far_target():
+            return FAR_CORNER_TRACK_MIN_FEATURES
+        return CORNER_TRACK_MIN_FEATURES
+
+    def _geometry_limits(self):
+        if self.is_far_target():
+            return (
+                FAR_CORNER_TRACK_MAX_SHIFT,
+                FAR_CORNER_TRACK_AREA_MIN_RATIO,
+                FAR_CORNER_TRACK_AREA_MAX_RATIO,
+                FAR_CORNER_TRACK_REJECTED_FRAMES,
+            )
+        return (
+            CORNER_TRACK_MAX_SHIFT,
+            CORNER_TRACK_AREA_MIN_RATIO,
+            CORNER_TRACK_AREA_MAX_RATIO,
+            CORNER_TRACK_REJECTED_FRAMES,
+        )
 
     def needs_redetection(self, frame_index):
         if self.is_predicted:
@@ -642,6 +694,8 @@ class TargetCornerTracker:
                 or self.predicted_frames % CORNER_PREDICT_DETECT_INTERVAL == 0
             )
         if not self.is_active:
+            if self.is_far_target():
+                return frame_index % FAR_LOST_DETECT_INTERVAL == 0
             return frame_index % CORNER_LOST_DETECT_INTERVAL == 0
         return self.frames_since_detection >= CORNER_DETECT_INTERVAL
 
@@ -800,6 +854,56 @@ class TargetCornerTracker:
         candidate_corners = (
             corners.astype(np.float32) * CORNER_TRACK_SCALE
         )
+        candidate_area = abs(cv2.contourArea(
+            candidate_corners.reshape(-1, 1, 2)
+        ))
+        frame_area = (
+            float(gray.shape[1])
+            * float(gray.shape[0])
+        )
+        candidate_is_far = (
+            frame_area > 0
+            and candidate_area / frame_area
+            <= FAR_TARGET_AREA_RATIO
+        )
+        required_features = (
+            FAR_CORNER_TRACK_MIN_FEATURES
+            if candidate_is_far
+            else CORNER_TRACK_MIN_FEATURES
+        )
+        if self.corners is None and not force:
+            if candidate_is_far:
+                rejected_frames = FAR_CORNER_TRACK_REJECTED_FRAMES
+                stable_shift_limit = (
+                    FAR_CORNER_TRACK_MAX_SHIFT
+                    * CORNER_TRACK_SCALE
+                )
+            else:
+                rejected_frames = CORNER_TRACK_REJECTED_FRAMES
+                stable_shift_limit = (
+                    CORNER_TRACK_MAX_SHIFT
+                    * CORNER_TRACK_SCALE
+                )
+            if self.pending_corners is not None:
+                pending_shift = np.max(np.linalg.norm(
+                    candidate_corners - self.pending_corners,
+                    axis=1
+                ))
+                if pending_shift <= stable_shift_limit:
+                    self.pending_hits += 1
+                else:
+                    self.pending_corners = candidate_corners.copy()
+                    self.pending_hits = 1
+            else:
+                self.pending_corners = candidate_corners.copy()
+                self.pending_hits = 1
+
+            if (self.pending_hits < rejected_frames
+                    or self.pending_corners is None):
+                return None
+            candidate_corners = self.pending_corners.copy()
+            self.pending_corners = None
+            self.pending_hits = 0
         if force and center_anchor is not None:
             anchor_small = (
                 np.asarray(center_anchor, dtype=np.float32)
@@ -825,7 +929,12 @@ class TargetCornerTracker:
             area_ratio = (
                 candidate_area / old_area if old_area > 0 else 1.0
             )
-            max_shift = CORNER_TRACK_MAX_SHIFT
+            (
+                max_shift,
+                area_min_ratio,
+                area_max_ratio,
+                rejected_frames,
+            ) = self._geometry_limits()
             corner_shift = np.max(np.linalg.norm(
                 candidate_corners - self.corners,
                 axis=1
@@ -846,9 +955,9 @@ class TargetCornerTracker:
                 <= max_shift * CORNER_TRACK_SCALE
             )
             geometry_consistent = (
-                CORNER_TRACK_AREA_MIN_RATIO
+                area_min_ratio
                 <= area_ratio
-                <= CORNER_TRACK_AREA_MAX_RATIO
+                <= area_max_ratio
             )
             if (
                 not geometry_consistent
@@ -871,7 +980,7 @@ class TargetCornerTracker:
                     self.pending_corners = candidate_corners.copy()
                     self.pending_hits = 1
 
-                if self.pending_hits >= CORNER_TRACK_REJECTED_FRAMES:
+                if self.pending_hits >= rejected_frames:
                     if self.pending_corners is not None:
                         candidate_corners = self.pending_corners.copy()
                     self.pending_corners = None
@@ -903,7 +1012,7 @@ class TargetCornerTracker:
             gray,
             candidate_corners
         )
-        if next_points is None or len(next_points) < CORNER_TRACK_MIN_FEATURES:
+        if next_points is None or len(next_points) < required_features:
             return None
 
         self.corners = candidate_corners
@@ -965,9 +1074,10 @@ class TargetCornerTracker:
                 gray,
                 self.corners
             )
+            required_features = self._minimum_tracking_features()
             if (
                 refreshed_points is not None
-                and len(refreshed_points) >= 4
+                and len(refreshed_points) >= required_features
             ):
                 self.previous_gray = gray
                 self.previous_points = refreshed_points.astype(
@@ -977,11 +1087,12 @@ class TargetCornerTracker:
         return self.predicted_corners.copy() / CORNER_TRACK_SCALE
 
     def _update_prediction_from_visible_features(self, gray):
+        required_features = self._minimum_tracking_features()
         if (
             self.previous_gray is None
             or self.previous_points is None
             or self.corners is None
-            or len(self.previous_points) < 4
+            or len(self.previous_points) < required_features
         ):
             return False
 
@@ -1007,7 +1118,7 @@ class TargetCornerTracker:
         )
         previous_valid = previous[valid]
         current_valid = current[valid]
-        if len(current_valid) < 4:
+        if len(current_valid) < required_features:
             return False
 
         displacement = current_valid - previous_valid
@@ -1024,7 +1135,7 @@ class TargetCornerTracker:
             0.75,
             median_residual + 3.0 * 1.4826 * mad_residual
         )
-        if np.count_nonzero(inliers) < 4:
+        if np.count_nonzero(inliers) < required_features:
             return False
 
         delta = np.median(
@@ -1077,9 +1188,10 @@ class TargetCornerTracker:
                 gray,
                 self.corners
             )
+            required_features = self._minimum_tracking_features()
             if (
                 refreshed_points is not None
-                and len(refreshed_points) >= 4
+                and len(refreshed_points) >= required_features
             ):
                 visible_points = refreshed_points
         self.previous_points = visible_points.astype(
@@ -1149,6 +1261,7 @@ class TargetCornerTracker:
 
     def update(self, frame, center_anchor=None):
         gray = self._prepare_gray(frame)
+        required_features = self._minimum_tracking_features()
         if self.is_predicted:
             if self._update_prediction_from_visible_features(gray):
                 self._apply_prediction_center_anchor(center_anchor)
@@ -1173,7 +1286,7 @@ class TargetCornerTracker:
             previous_gray is None
             or previous_points is None
             or corners is None
-            or len(previous_points) < CORNER_TRACK_MIN_FEATURES
+            or len(previous_points) < required_features
         ):
             return None
 
@@ -1202,7 +1315,7 @@ class TargetCornerTracker:
 
         previous_valid = previous_points.reshape(-1, 2)[valid]
         current_valid = current[valid]
-        if len(previous_valid) < CORNER_TRACK_MIN_FEATURES:
+        if len(previous_valid) < required_features:
             return self._tracking_failed(gray)
 
         homography, inlier_mask = cv2.findHomography(
@@ -1216,9 +1329,14 @@ class TargetCornerTracker:
 
         inliers = inlier_mask.reshape(-1) != 0
         inlier_count = int(np.count_nonzero(inliers))
+        required_inlier_ratio = (
+            0.80
+            if self.is_far_target()
+            else 0.75
+        )
         if (
-            inlier_count < CORNER_TRACK_MIN_FEATURES
-            or inlier_count / len(previous_valid) < 0.75
+            inlier_count < required_features
+            or inlier_count / len(previous_valid) < required_inlier_ratio
         ):
             return self._tracking_failed(gray)
 
@@ -1232,7 +1350,12 @@ class TargetCornerTracker:
             if previous_area > 0
             else 0.0
         )
-        if support_ratio < 0.01:
+        support_ratio_min = (
+            0.005
+            if self.is_far_target()
+            else 0.01
+        )
+        if support_ratio < support_ratio_min:
             return self._tracking_failed(gray)
 
         current_corners = cv2.perspectiveTransform(
@@ -1251,10 +1374,16 @@ class TargetCornerTracker:
             current_corners.astype(np.float32).reshape(-1, 1, 2)
         ))
         area_ratio = current_area / previous_area if previous_area > 0 else 0.0
+        (
+            far_or_near_max_shift,
+            area_min_ratio,
+            area_max_ratio,
+            _,
+        ) = self._geometry_limits()
         if not (
-            CORNER_TRACK_AREA_MIN_RATIO
+            area_min_ratio
             <= area_ratio
-            <= CORNER_TRACK_AREA_MAX_RATIO
+            <= area_max_ratio
         ):
             return self._tracking_failed(gray)
 
@@ -1267,7 +1396,7 @@ class TargetCornerTracker:
             axis=1
         )
         if np.max(corner_shift) > max(
-            CORNER_TRACK_MAX_SHIFT * CORNER_TRACK_SCALE,
+            far_or_near_max_shift * CORNER_TRACK_SCALE,
             diagonal * 0.35
         ):
             return self._tracking_failed(gray)
@@ -1335,7 +1464,7 @@ class TargetCornerTracker:
             refreshed_points = self._find_features(gray, current_corners)
             if (
                 refreshed_points is not None
-                and len(refreshed_points) >= CORNER_TRACK_MIN_FEATURES
+                and len(refreshed_points) >= required_features
             ):
                 tracked_points = refreshed_points
 
