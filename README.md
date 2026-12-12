@@ -166,7 +166,8 @@
 | `FRAME_FAST_DETECT_SCALE` | 已有跟踪器时的快速重检缩放比例，默认 30% |
 | `FRAME_MIN_AREA_RATIO` | 候选框允许占画面的最小面积比例 |
 | `FRAME_ASPECT_TOLERANCE` | 候选框相对 A4 长宽比的基础误差，默认 25% |
-| `FRAME_ASPECT_WIDE_TOLERANCE` | 横向透视过宽时允许的最大误差，默认 28% |
+| `FRAME_ASPECT_WIDE_TOLERANCE` | 横向透视过宽时允许的最大误差，默认 50% |
+| `FRAME_GRAY_FALLBACK_THRESHOLD` | HSV 和 Otsu 均失败时的固定灰度暗色回退阈值，默认 140 |
 | `FAR_TARGET_AREA_RATIO` | 小于此比例时启用远距低反差圆环重试 |
 | `FAR_CORNER_TRACK_MIN_FEATURES` | 远距靶框至少保留的 LK 特征数，默认 6 |
 | `FAR_CORNER_TRACK_MAX_SHIFT` | 远距候选角点允许的最大位移，默认 10 px |
@@ -179,7 +180,7 @@
 
 远距离靶纸通常面积较小，可通过 `FRAME_MIN_AREA_RATIO` 降低面积门槛。默认为 1%，同时保留边界、凸四边形和 A4 长宽比约束。
 
-靶纸检测优先使用 HSV 黑色掩膜，失败时再使用灰度 Otsu 反色掩膜。
+靶纸检测优先使用 HSV 黑色掩膜，失败时依次使用灰度 Otsu、亮色靶纸轮廓和固定灰度阈值 140 反色掩膜。
 
 #### 红环检测
 
@@ -209,6 +210,7 @@
 | `CORNER_TRACK_SCALE` | 0.25 | LK 使用的灰度图比例 |
 | `CORNER_TRACK_MAX_FEATURES` | 24 | 每次最多提取特征数 |
 | `CORNER_TRACK_MIN_FEATURES` | 12 | 可接受跟踪所需特征数 |
+| `CORNER_TRACK_LOW_TEXTURE_MIN_FEATURES` | 8 | 近距低纹理靶框允许的最低 LK 特征数 |
 | `CORNER_DETECT_INTERVAL` | 20 | 周期重检角点的帧间隔 |
 | `CORNER_TRACK_MAX_FRAMES` | 90 | 一次跟踪生命周期上限 |
 | `CORNER_TRACK_MAX_OFFSCREEN_FRAMES` | 24 | 预测矩形完全离画后的最多外推帧数 |
@@ -266,7 +268,7 @@
 4. 排除边界轮廓和面积小于 `FRAME_MIN_AREA_RATIO` 的轮廓。
 5. 使用多个 epsilon 比例近似轮廓为四边形。
 6. 拒绝长宽比与 A4 纸差异超过 25% 的候选。
-7. HSV 检测失败时尝试灰度 Otsu 检测。
+7. HSV 检测失败时依次尝试灰度 Otsu、亮色靶纸轮廓和固定灰度阈值 140。
 8. 若存在上一参考框，只选择面积、中心和角点位置一致的候选。
 9. 验证候选外边的黑色覆盖和内部洁净度，避免复杂背景中的暗块被误识别为靶纸。
 10. 重复轮廓候选会去重；最高分候选再拟合四条边，并使用边缘线交点修正角点。

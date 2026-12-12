@@ -668,7 +668,9 @@ cv2.findContours(
        -> findContours(..., RETR_LIST, CHAIN_APPROX_SIMPLE)
        -> 逐轮廓检查边界、面积和近似点数
        -> 通过的候选进入去重、边拟合和质量检查
-  -> HSV 候选为空时才执行灰度 Otsu
+  -> HSV 候选为空时执行灰度 Otsu
+  -> Otsu 仍为空时尝试亮色靶纸轮廓阈值 160
+  -> 亮色轮廓仍为空时尝试固定灰度暗色阈值 140
   -> reference_corners 有效时切换到几何一致候选选择
   -> 将 analysis_size 坐标乘回原图比例
   -> 返回 (corners, black_mask)
@@ -1252,6 +1254,12 @@ CORNER_TRACK_MAX_FEATURES = 24
 
 ```text
 CORNER_TRACK_MIN_FEATURES = 12
+```
+
+低纹理近距靶框允许降到：
+
+```text
+CORNER_TRACK_LOW_TEXTURE_MIN_FEATURES = 8
 ```
 
 远距模式至少保留：
@@ -3499,6 +3507,7 @@ lost_full_search_misses = 6
 | `CORNER_TRACK_SCALE` | 0.25 | LK 使用的灰度图尺度 |
 | `CORNER_TRACK_MAX_FEATURES` | 24 | 每次最多跟踪特征数 |
 | `CORNER_TRACK_MIN_FEATURES` | 12 | 近距正常跟踪最低特征数 |
+| `CORNER_TRACK_LOW_TEXTURE_MIN_FEATURES` | 8 | 近距低纹理靶框最低特征数 |
 | `CORNER_DETECT_INTERVAL` | 20 | 正常跟踪每 20 帧周期重检 |
 | `CORNER_LOST_DETECT_INTERVAL` | 6 | 普通丢失状态重检间隔 |
 | `CORNER_PREDICT_DETECT_INTERVAL` | 6 | 预测状态重检间隔 |

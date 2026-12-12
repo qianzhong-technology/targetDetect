@@ -10,6 +10,7 @@ from common.config import (
     CORNER_TRACK_MAX_FEATURES,
     CORNER_TRACK_MAX_FRAMES,
     CORNER_TRACK_MIN_FEATURES,
+    CORNER_TRACK_LOW_TEXTURE_MIN_FEATURES,
     CORNER_DETECT_INTERVAL,
     CORNER_TRACK_REFRESH_FEATURES,
     CORNER_TRACK_MAX_OFFSCREEN_FRAMES,
@@ -38,6 +39,7 @@ from common.config import (
     FRAME_CLOSE_KERNEL,
     FRAME_ASPECT_TOLERANCE,
     FRAME_ASPECT_WIDE_TOLERANCE,
+    FRAME_GRAY_FALLBACK_THRESHOLD,
     FRAME_EDGE_FIT_SAMPLES,
     FRAME_EDGE_FIT_STRIP_PX,
     FRAME_DETECT_SCALE,
@@ -422,12 +424,12 @@ def detect_target_corners(frame, reference_corners=None, fast=False):
     image_area = analysis_frame.shape[0] * analysis_frame.shape[1]
     image_height, image_width = analysis_frame.shape[:2]
 
-    def find_candidates(mask):
+    def find_candidates(mask, close_iterations=2):
         mask = cv2.morphologyEx(
             mask,
             cv2.MORPH_CLOSE,
             FRAME_CLOSE_KERNEL,
-            iterations=2
+            iterations=close_iterations
         )
 
         contours, _ = cv2.findContours(
@@ -552,6 +554,96 @@ def detect_target_corners(frame, reference_corners=None, fast=False):
         candidates = _deduplicate_frame_candidates(candidates)
 
     if not candidates:
+        gray = cv2.cvtColor(
+            analysis_frame,
+            cv2.COLOR_BGR2GRAY
+        )
+        _, bright_mask = cv2.threshold(
+            gray,
+            160,
+            255,
+            cv2.THRESH_BINARY
+        )
+        bright_mask = cv2.morphologyEx(
+            bright_mask,
+            cv2.MORPH_CLOSE,
+            FRAME_CLOSE_KERNEL,
+            iterations=0
+        )
+        bright_candidates = []
+        bright_contours, _ = cv2.findContours(
+            bright_mask,
+            cv2.RETR_LIST,
+            cv2.CHAIN_APPROX_SIMPLE
+        )
+        for contour in bright_contours:
+            x, y, width, height = cv2.boundingRect(contour)
+            if (
+                x <= 1
+                or y <= 1
+                or x + width >= image_width - 1
+                or y + height >= image_height - 1
+            ):
+                continue
+            if cv2.contourArea(contour) < image_area * FRAME_MIN_AREA_RATIO:
+                continue
+            perimeter = cv2.arcLength(contour, True)
+            if perimeter <= 0:
+                continue
+            for epsilon_ratio in (0.015, 0.02, 0.025, 0.03, 0.04, 0.05):
+                approx = cv2.approxPolyDP(
+                    contour,
+                    epsilon_ratio * perimeter,
+                    True
+                )
+                if len(approx) == 4 and cv2.isContourConvex(approx):
+                    quad = order_points(approx.reshape(4, 2))
+                    quad_area = abs(
+                        cv2.contourArea(
+                            quad.astype(np.float32).reshape(-1, 1, 2)
+                        )
+                    )
+                    if (
+                        quad_area >= image_area * FRAME_MIN_AREA_RATIO
+                        and _matches_target_aspect(quad)
+                    ):
+                        bright_candidates.append((
+                            quad_area,
+                            quad,
+                        ))
+                    break
+        bright_candidates = _deduplicate_frame_candidates(
+            [(score / float(image_area), quad) for score, quad in bright_candidates]
+        )
+        if bright_candidates:
+            bright_candidates.sort(
+                key=lambda item: item[0],
+                reverse=True
+            )
+            candidates = [
+                (float(score), quad)
+                for score, quad in bright_candidates
+            ]
+            black_mask = bright_mask
+
+    if not candidates:
+        gray = cv2.cvtColor(
+            analysis_frame,
+            cv2.COLOR_BGR2GRAY
+        )
+        _, gray_mask = cv2.threshold(
+            gray,
+            FRAME_GRAY_FALLBACK_THRESHOLD,
+            255,
+            cv2.THRESH_BINARY_INV
+        )
+        candidates, black_mask = find_candidates(
+            gray_mask,
+            close_iterations=0
+        )
+        candidates = _deduplicate_frame_candidates(candidates)
+
+    if not candidates:
         return None, black_mask
 
     # 优先选择与已知靶纸框几何最一致的候选。
@@ -670,6 +762,11 @@ class TargetCornerTracker:
     def _minimum_tracking_features(self):
         if self.is_far_target():
             return FAR_CORNER_TRACK_MIN_FEATURES
+        if (
+            self.previous_points is not None
+            and len(self.previous_points) >= CORNER_TRACK_LOW_TEXTURE_MIN_FEATURES
+        ):
+            return CORNER_TRACK_LOW_TEXTURE_MIN_FEATURES
         return CORNER_TRACK_MIN_FEATURES
 
     def _geometry_limits(self):
@@ -1002,8 +1099,8 @@ class TargetCornerTracker:
             )
             if not direct_motion:
                 candidate_corners = (
-                    CORNER_TRACK_SMOOTH_ALPHA * candidate_corners
-                    + (1.0 - CORNER_TRACK_SMOOTH_ALPHA) * self.corners
+                    np.multiply(CORNER_TRACK_SMOOTH_ALPHA, candidate_corners)
+                    + np.multiply(1.0 - CORNER_TRACK_SMOOTH_ALPHA, self.corners)
                 ).astype(np.float32)
             else:
                 candidate_corners = candidate_corners.astype(np.float32)
@@ -1012,6 +1109,16 @@ class TargetCornerTracker:
             gray,
             candidate_corners
         )
+        if not candidate_is_far:
+            required_features = (
+                CORNER_TRACK_LOW_TEXTURE_MIN_FEATURES
+                if (
+                    next_points is not None
+                    and len(next_points) >= CORNER_TRACK_LOW_TEXTURE_MIN_FEATURES
+                    and len(next_points) < CORNER_TRACK_MIN_FEATURES
+                )
+                else CORNER_TRACK_MIN_FEATURES
+            )
         if next_points is None or len(next_points) < required_features:
             return None
 
