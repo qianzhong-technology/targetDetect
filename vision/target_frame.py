@@ -17,6 +17,7 @@ from common.config import (
     CORNER_LOST_DETECT_INTERVAL,
     CORNER_REDETECT_ROI_PADDING,
     CORNER_PREDICT_DETECT_INTERVAL,
+    CORNER_PREDICT_FULL_SEARCH_INTERVAL,
     CORNER_TRACK_VISIBLE_BLIND_FRAMES,
     CORNER_TRACK_PREDICTION_VELOCITY_DECAY,
     CORNER_TRACK_CENTER_ANCHOR_MAX_CORRECTION_PX,
@@ -796,6 +797,19 @@ class TargetCornerTracker:
             return frame_index % CORNER_LOST_DETECT_INTERVAL == 0
         return self.frames_since_detection >= CORNER_DETECT_INTERVAL
 
+    def needs_full_prediction_search(self, frame_index):
+        if (
+            not self.is_predicted
+            or self.predicted_corners is None
+        ):
+            return False
+        if not self._corners_intersect_frame(self.predicted_corners):
+            return True
+        return (
+            self.predicted_frames >= 3
+            and frame_index % CORNER_PREDICT_FULL_SEARCH_INTERVAL == 0
+        )
+
     def get_redetection_roi(
         self,
         frame_width,
@@ -805,6 +819,9 @@ class TargetCornerTracker:
         if self.corners is None:
             return 0, 0, frame_width, frame_height
 
+        if not self._corners_intersect_frame(self.corners):
+            if center_anchor is None:
+                return 0, 0, frame_width, frame_height
         corners = self.corners / CORNER_TRACK_SCALE
         if center_anchor is not None:
             current_H = make_homography(corners)
@@ -1001,18 +1018,6 @@ class TargetCornerTracker:
             candidate_corners = self.pending_corners.copy()
             self.pending_corners = None
             self.pending_hits = 0
-        if force and center_anchor is not None:
-            anchor_small = (
-                np.asarray(center_anchor, dtype=np.float32)
-                * CORNER_TRACK_SCALE
-            )
-            inside_distance = cv2.pointPolygonTest(
-                candidate_corners.astype(np.float32),
-                (float(anchor_small[0]), float(anchor_small[1])),
-                True
-            )
-            if inside_distance < -12.0:
-                return None
         measured_velocity = None
         direct_motion = False
 

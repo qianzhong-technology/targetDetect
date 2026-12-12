@@ -256,6 +256,11 @@ def main():
         corners_tracked = False
         roi_x1, roi_y1, roi_x2, roi_y2 = tracking_roi
         detect_corners = corner_tracker.needs_redetection(frame_count)
+        full_prediction_search = (
+            corner_tracker.needs_full_prediction_search(frame_count)
+        )
+        if full_prediction_search:
+            detect_corners = True
         corner_mode = "DETECT" if detect_corners else "TRACK"
         active_far = corner_tracker.is_far_target()
         prediction_anchor = (
@@ -263,16 +268,24 @@ def main():
             if corner_tracker.is_predicted
             else None
         )
-        detect_roi = corner_tracker.get_redetection_roi(
-            CAMERA_WIDTH,
-            CAMERA_HEIGHT,
-            center_anchor=prediction_anchor
-        ) if corner_tracker.is_predicted else (
-            roi_x1,
-            roi_y1,
-            roi_x2,
-            roi_y2
-        )
+        if full_prediction_search:
+            detect_roi = (
+                0,
+                0,
+                CAMERA_WIDTH,
+                CAMERA_HEIGHT,
+            )
+        else:
+            detect_roi = corner_tracker.get_redetection_roi(
+                CAMERA_WIDTH,
+                CAMERA_HEIGHT,
+                center_anchor=prediction_anchor
+            ) if corner_tracker.is_predicted else (
+                roi_x1,
+                roi_y1,
+                roi_x2,
+                roi_y2
+            )
         detect_x1, detect_y1, detect_x2, detect_y2 = detect_roi
 
         if detect_corners:
@@ -295,7 +308,11 @@ def main():
             corners, _ = detect_target_corners(
                 roi_frame,
                 reference_corners,
-                fast=corner_tracker.is_active and not active_far
+                fast=(
+                    corner_tracker.is_active
+                    and not active_far
+                    and not full_prediction_search
+                )
             )
             if corners is not None:
                 corners[:, 0] += detect_x1

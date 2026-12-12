@@ -215,6 +215,7 @@
 | `CORNER_TRACK_MAX_FRAMES` | 90 | 一次跟踪生命周期上限 |
 | `CORNER_TRACK_MAX_OFFSCREEN_FRAMES` | 24 | 预测矩形完全离画后的最多外推帧数 |
 | `CORNER_PREDICT_DETECT_INTERVAL` | 6 | 预测期间每隔多少帧重检一次黑框 |
+| `CORNER_PREDICT_FULL_SEARCH_INTERVAL` | 12 | 可见预测框周期全画面 rescue 间隔 |
 | `CORNER_LOST_DETECT_INTERVAL` | 6 | 完全丢失后的黑框重检间隔 |
 | `CORNER_REDETECT_ROI_PADDING` | 0.60 | 预测期扩展重检 ROI 的额外边距 |
 | `CORNER_TRACK_VISIBLE_BLIND_FRAMES` | 8 | 缺少光流观测后停止外推、等待重检的帧数 |

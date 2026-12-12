@@ -3511,6 +3511,7 @@ lost_full_search_misses = 6
 | `CORNER_DETECT_INTERVAL` | 20 | 正常跟踪每 20 帧周期重检 |
 | `CORNER_LOST_DETECT_INTERVAL` | 6 | 普通丢失状态重检间隔 |
 | `CORNER_PREDICT_DETECT_INTERVAL` | 6 | 预测状态重检间隔 |
+| `CORNER_PREDICT_FULL_SEARCH_INTERVAL` | 12 | 可见预测框周期全画面 rescue 间隔 |
 | `CORNER_TRACK_REJECTED_FRAMES` | 2 | 近距候选连续确认帧数 |
 
 ### 26.3 远距参数
